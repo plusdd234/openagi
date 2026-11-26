@@ -53,6 +53,14 @@
     });
   }
 
+  /* 参数改动后的副作用：状态层的互斥在 FIELDS.onChange 里（共享内核），
+   * 「勾上就摊开这一层的属性面板」是本 App 的 UI 行为，留在这里。 */
+  function fieldTouched(f) {
+    if (f.onChange) f.onChange(state);
+    if (f.k === 'depthGray' && state.depthGray) { state.selLayer = 'dgray'; state.openLayer = 'dgray'; }
+    if (f.k === 'grade' && state.grade) { state.selLayer = 'grade'; state.openLayer = 'grade'; }
+  }
+
   function bind() {
     if (bound) return;
     bound = true;
@@ -107,7 +115,7 @@
       if (f.ui === 'check') {
         el.addEventListener('change', function () {
           state[f.k] = !!el.checked;
-          if (f.onChange) f.onChange();
+          fieldTouched(f);
           /* 关掉一层就收起它的属性面板：面板还摊着会让人以为它仍然生效。
            * 面板要就地重画，不能等 render 回来——没模型时 render 直接返回，
            * 那只眼睛就会「点了没反应」。 */
@@ -117,7 +125,7 @@
       } else if (f.ui === 'color') {
         el.addEventListener('input', function () {
           state[f.k] = el.value || f.def;
-          if (f.onChange) f.onChange();
+          fieldTouched(f);
           saveSet(); scheduleRender();
         });
       } else {
@@ -125,7 +133,7 @@
           var v = Number(el.value);
           if (!isFinite(v)) v = f.def;
           state[f.k] = Math.max(f.min, Math.min(f.max, v / (f.scale || 1)));
-          if (f.onChange) f.onChange();
+          fieldTouched(f);
           syncRangeLabels(); saveSet(); scheduleRender();
         });
       }

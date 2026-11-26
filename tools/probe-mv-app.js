@@ -145,6 +145,30 @@ function quadCube() {
   const withWire = px.err ? -1 : px.dark;
   check(after < withWire, '关掉线框后暗像素变少', withWire + ' → ' + after);
 
+  console.log('\n=== 4. 共享配置：另一边改参数 → 本 App 同步 ===');
+  const ext = await page.evaluate(async () => {
+    const VS = window.ViewSettings;
+    const d = VS.collect(multiview.state);
+    d.views = ['front', 'back', 'left', 'right', 'iso'];
+    d.margin = 1.26;
+    /* 模拟建模 App 属性面板的那一次广播（src 只是发起方标识） */
+    VS.publish(VS.SET_KEY, d, { md: true });
+    await new Promise(r => setTimeout(r, 1600));
+    const chips = [...document.querySelectorAll('#mvViews [data-mv-view].is-on')].map(b => b.dataset.mvView);
+    const img = document.getElementById('mvOut');
+    return {
+      views: multiview.state.views.slice(), margin: multiview.state.margin,
+      chips: chips,
+      marginInput: Number((document.getElementById('mvMargin') || {}).value),
+      marginLabel: (document.getElementById('mvMarginV') || {}).textContent,
+      img: (img && img.src || '').slice(0, 22), out: img ? img.naturalWidth : 0
+    };
+  });
+  check(ext.views.length === 5 && ext.chips.indexOf('iso') >= 0 &&
+    Math.abs(ext.margin - 1.26) < 1e-6 && ext.marginInput === 126 && ext.marginLabel === '126' &&
+    ext.img.indexOf('data:image') === 0,
+    '外部改配置后：state / 视图 chips / 留白控件 / 成品图一起跟上', JSON.stringify(ext));
+
   check(errors.length === 0, '页面零报错', errors.length ? errors.slice(0, 2).join(' | ') : 'clean');
 
   fs.rmSync(TMP, { recursive: true, force: true });
