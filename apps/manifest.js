@@ -6761,34 +6761,45 @@ window.FEATLAB_BODY = `
       </span>
       <div class="featlab-brand-t"><b>特征提取台</b><i>人工框选 · AI 定位复核 · 九宫格图集标注</i></div>
     </div>
+
     <div class="featlab-tools">
-      <div class="featlab-toolgrp" role="group" aria-label="画布工具">
+      <div class="featlab-cluster featlab-toolgrp" role="group" aria-label="画布工具">
         <button type="button" class="featlab-tool on" data-tool="select" title="选择 / 移动 / 缩放（V）">选择</button>
         <button type="button" class="featlab-tool" data-tool="add" title="拖拽框选新特征（R）">框选</button>
         <button type="button" class="featlab-tool" data-tool="pan" title="平移画布（H，或按住空格）">平移</button>
       </div>
-      <span class="featlab-sep"></span>
-      <button type="button" class="featlab-btn" data-act="undo" title="撤销（Ctrl+Z）">撤销</button>
-      <button type="button" class="featlab-btn" data-act="redo" title="重做（Ctrl+Y）">重做</button>
-      <span class="featlab-sep"></span>
-      <button type="button" class="featlab-btn sq" data-act="zoom-out" title="缩小">−</button>
-      <span class="featlab-zoom" id="featlabZoom">100%</span>
-      <button type="button" class="featlab-btn sq" data-act="zoom-in" title="放大">＋</button>
-      <button type="button" class="featlab-btn" data-act="fit" title="适应窗口（F）">适应</button>
-      <span class="featlab-sep"></span>
-      <button type="button" class="featlab-btn primary" data-act="import">导入图片</button>
+      <div class="featlab-cluster" role="group" aria-label="历史">
+        <button type="button" class="featlab-btn" data-act="undo" title="撤销（Ctrl+Z）">撤销</button>
+        <button type="button" class="featlab-btn" data-act="redo" title="重做（Ctrl+Y）">重做</button>
+      </div>
+      <div class="featlab-cluster featlab-zoomgrp" role="group" aria-label="缩放">
+        <button type="button" class="featlab-btn sq" data-act="zoom-out" title="缩小">−</button>
+        <span class="featlab-zoom" id="featlabZoom">100%</span>
+        <button type="button" class="featlab-btn sq" data-act="zoom-in" title="放大">＋</button>
+        <button type="button" class="featlab-btn" data-act="fit" title="适应窗口（F）">适应</button>
+      </div>
+      <button type="button" class="featlab-btn primary featlab-import" data-act="import">导入图片</button>
       <input type="file" id="featlabFile" accept="image/*" multiple hidden>
     </div>
   </header>
 
   <div class="featlab-main">
     <aside class="featlab-rail">
-      <div class="featlab-block">
-        <div class="featlab-block-h"><b>源图</b><span id="featlabSrcHint">最多 3 张</span></div>
+      <div class="featlab-block featlab-srcblock">
+        <div class="featlab-block-h">
+          <b>源图</b>
+          <span class="featlab-block-side"><i class="featlab-count" id="featlabSrcHint">0 / 9 张</i></span>
+        </div>
         <div class="featlab-srcs" id="featlabSrcs"></div>
       </div>
       <div class="featlab-block grow">
-        <div class="featlab-block-h"><b>特征区域</b><span id="featlabCount">0 / 9</span></div>
+        <div class="featlab-block-h">
+          <b>特征区域</b>
+          <span class="featlab-block-side">
+            <i class="featlab-hint">顺序即图集位置</i>
+            <em class="featlab-count" id="featlabCount">0 / 9</em>
+          </span>
+        </div>
         <div class="featlab-list" id="featlabList"></div>
         <div class="featlab-listfoot">
           <button type="button" class="featlab-btn sm" data-act="add-region">＋ 新增区域</button>
@@ -6802,8 +6813,15 @@ window.FEATLAB_BODY = `
         <canvas id="featlabCanvas"></canvas>
         <div class="featlab-empty" id="featlabEmpty">
           <div class="featlab-empty-card">
+            <span class="featlab-empty-ico">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="3" y="4.5" width="18" height="15" rx="2.5"/>
+                <circle cx="8.4" cy="9.6" r="1.6"/>
+                <path d="M3.6 17.2l4.8-4.4 3.2 2.9 3.4-3.5 5.4 5"/>
+              </svg>
+            </span>
             <b>把图片拖进来</b>
-            <span>支持 PNG / JPEG / WebP，最多 3 张；也可以 Ctrl+V 直接粘贴</span>
+            <span>支持 PNG / JPEG / WebP，最多 9 张；也可以 Ctrl+V 直接粘贴</span>
             <button type="button" class="featlab-btn primary" data-act="import">选择图片</button>
           </div>
         </div>
@@ -6886,7 +6904,7 @@ window.FEATLAB_BODY = `
 
         <div class="featlab-tabpage" data-tab="prompt">
           <section class="featlab-sec">
-            <div class="featlab-sec-h"><b>提示词表单</b><span>填空即出词</span></div>
+            <div class="featlab-sec-h"><b>基础</b><span>填空即出词</span></div>
             <div class="featlab-row2">
               <label class="featlab-field"><span>主体</span>
                 <input id="featlabPmSubject" type="text" list="featlabPmSubjectList" spellcheck="false" placeholder="人物 / 少女 / 手办">
@@ -6923,6 +6941,10 @@ window.FEATLAB_BODY = `
                 </datalist>
               </label>
             </div>
+          </section>
+
+          <section class="featlab-sec">
+            <div class="featlab-sec-h"><b>质感与光线</b><span>可留空</span></div>
             <div class="featlab-row2">
               <label class="featlab-field"><span>材质 / 媒介</span>
                 <input id="featlabPmMaterial" type="text" list="featlabPmMaterialList" spellcheck="false" placeholder="树脂 / 布料">
@@ -6955,6 +6977,10 @@ window.FEATLAB_BODY = `
                 </datalist>
               </label>
             </div>
+          </section>
+
+          <section class="featlab-sec">
+            <div class="featlab-sec-h"><b>细节与质量</b><span>特征 / 补充</span></div>
             <label class="featlab-field"><span>细节（特征）</span>
               <textarea id="featlabPmDetails" rows="2" spellcheck="false" placeholder="发髻、衣领、腰带…（点「填入特征」自动取当前区域名）"></textarea>
             </label>
@@ -7013,7 +7039,11 @@ window.FEATLAB_BODY = `
 
   <footer class="featlab-foot">
     <span class="featlab-status" id="featlabStatus">就绪</span>
-    <span class="featlab-tip">V 选择 · R 框选 · 方向键微调 · Alt+方向键调边 · 右键复制 · Ctrl+Z 撤销</span>
+    <span class="featlab-save" id="featlabSave">草稿自动保存</span>
+    <span class="featlab-tip">
+      <kbd>V</kbd> 选择 <kbd>R</kbd> 框选 <kbd>H</kbd> 平移
+      <i>·</i> 方向键微调 <i>·</i> <kbd>Alt</kbd>+方向键调边 <i>·</i> 右键复制 <i>·</i> <kbd>Ctrl</kbd>+<kbd>Z</kbd> 撤销
+    </span>
   </footer>
 
   <div class="featlab-ctx" id="featlabCtx" hidden role="menu"></div>
@@ -7038,7 +7068,10 @@ window.FEATLAB_BODY = `
   'use strict';
 
   var STORE_KEY = 'hf_featlab.v1';
-  var MAX_SRC = 3;
+  var STORE_BAK_KEY = 'hf_featlab.bak';   // 上一次成功写入的完整草稿
+  var DRAFT_VERSION = 1;
+  var BAK_MAX = 512 * 1024;               // 主稿超过这个体积就不再复制备份，避免把配额翻倍
+  var MAX_SRC = 9;
   var MAX_REG = 9;
   var MAX_SIDE = 2048;              // 导入时压到这个边长，兼顾清晰度与草稿体积
   var MIN_BOX_PX = 8;               // 区域最小边长（像素），防止拖成一条线
@@ -7129,6 +7162,7 @@ window.FEATLAB_BODY = `
   var drag = null;
   var spaceDown = false;
   var saveTimer = null;
+  var dirty = false;                // 有未落盘的改动（含防抖等待中）
   var previewTimer = null;
   var seq = 0;
 
@@ -7182,50 +7216,115 @@ window.FEATLAB_BODY = `
   }
   function regionColor(i) { return COLORS[i % COLORS.length]; }
 
-  function saveNow() {
-    try {
-      var sources = S.sources.map(function (s) {
+  /* 保存成功 / 失败都要在页脚看得见：悄悄失败比丢草稿更糟。 */
+  function clock() {
+    var d = new Date();
+    var p = function (n) { return ('0' + n).slice(-2); };
+    return p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds());
+  }
+  function markSaved(ok, msg) {
+    if (E.save) {
+      E.save.textContent = msg;
+      E.save.classList.toggle('err', !ok);
+    }
+    if (!ok) status(msg);
+  }
+
+  /* 草稿结构：只放可序列化的状态；图片走 blob 存根（_packed），不进 JSON。 */
+  function buildDraft() {
+    return {
+      v: DRAFT_VERSION,
+      sources: S.sources.map(function (s) {
         var live = IMG[s.id] || '';
         return {
           id: s.id, name: s.name, w: s.w, h: s.h,
           /* 图还没从 IDB 还原时，必须写回原来的存根，不能写成空串 */
           img: live ? ((typeof blobPack === 'function') ? blobPack(live) : live) : (s._packed || '')
         };
-      });
-      localStorage.setItem(STORE_KEY, JSON.stringify({
-        v: 1,
-        sources: sources,
-        regions: S.regions,
-        activeId: S.activeId,
-        opt: S.opt,
-        pmt: S.pmt,
-        pmEdited: S.pmEdited,
-        pmOut: S.pmEdited ? S.pmOut : '',
-        tab: S.tab,
-        edgeStep: S.edgeStep,
-        lockRatio: S.lockRatio,
-        ann: S.ann,
-        annEdited: S.annEdited,
-        updatedAt: Date.now()
-      }));
-    } catch (e) {
-      status('草稿保存失败（本地存储空间可能已满）');
-    }
-  }
-  function saveSoon() {
-    clearTimeout(saveTimer);
-    saveTimer = setTimeout(saveNow, 350);
+      }),
+      regions: S.regions.map(function (r) {
+        return { id: r.id, name: r.name, note: r.note || '', srcId: r.srcId, box: r.box.slice(0, 4) };
+      }),
+      activeId: S.activeId,
+      opt: S.opt,
+      pmt: S.pmt,
+      pmEdited: S.pmEdited,
+      pmOut: S.pmEdited ? S.pmOut : '',
+      tab: S.tab,
+      edgeStep: S.edgeStep,
+      lockRatio: S.lockRatio,
+      ann: S.ann,
+      annEdited: S.annEdited,
+      updatedAt: Date.now()
+    };
   }
 
-  function loadState() {
-    var raw = null;
-    try { raw = localStorage.getItem(STORE_KEY); } catch (e) { raw = null; }
-    if (!raw) return false;
+  function saveNow() {
+    var text = '';
+    try { text = JSON.stringify(buildDraft()); }
+    catch (e) {
+      dirty = true;
+      markSaved(false, '保存失败：草稿无法序列化');
+      return false;
+    }
+    /* 备份的是「上一份主稿」，天然完整可读；主稿一旦内联了大图就不再复制，
+     * 否则同样的内容存两份会把 localStorage 配额直接吃掉一半。 */
+    var prev = '';
+    try { prev = localStorage.getItem(STORE_KEY) || ''; } catch (e) { prev = ''; }
+    if (prev && prev !== text && prev.length <= BAK_MAX) {
+      try { localStorage.setItem(STORE_BAK_KEY, prev); } catch (e) { /* 备份写不进不阻塞主稿 */ }
+    }
+    try {
+      localStorage.setItem(STORE_KEY, text);
+    } catch (err) {
+      /* 配额不足：备份没有主稿重要，先丢掉再重试一次 */
+      try { localStorage.removeItem(STORE_BAK_KEY); } catch (e) {}
+      try {
+        localStorage.setItem(STORE_KEY, text);
+      } catch (err2) {
+        dirty = true;
+        markSaved(false, '保存失败：本地存储空间不足');
+        log('草稿保存失败：' + friendly(err2), 'err');
+        return false;
+      }
+    }
+    dirty = false;
+    markSaved(true, '已保存 ' + clock());
+    return true;
+  }
+
+  function saveSoon() {
+    dirty = true;
+    clearTimeout(saveTimer);
+    saveTimer = setTimeout(function () { saveTimer = null; saveNow(); }, 350);
+  }
+
+  /* 窗口被隐藏 / 页面卸载时把防抖中的改动立刻落盘，别把最后 350ms 丢掉 */
+  function flushSave() {
+    if (!dirty && !saveTimer) return;
+    clearTimeout(saveTimer);
+    saveTimer = null;
+    saveNow();
+  }
+
+  /* 读取口径：先校验主稿，坏了才退到备份；两份都不行就按空白开始，
+   * 并且不覆盖原文（用户还有机会自己捞）。 */
+  function parseDraft(raw) {
+    if (!raw || typeof raw !== 'string') return null;
     var d = null;
-    try { d = JSON.parse(raw); } catch (e) { d = null; }
-    if (!d || d.v !== 1) return false;
+    try { d = JSON.parse(raw); } catch (e) { return null; }
+    if (!d || typeof d !== 'object') return null;
+    var v = num(d.v, 0);
+    if (v < 1 || v > DRAFT_VERSION) return null;   // 不认识的版本整份不读，避免按旧结构写坏新数据
+    return d;
+  }
+
+  function adoptDraft(d) {
+    var seenSrc = Object.create(null);
     S.sources = (Array.isArray(d.sources) ? d.sources : []).filter(function (s) {
-      return s && typeof s.id === 'string';
+      if (!s || typeof s.id !== 'string' || seenSrc[s.id]) return false;
+      seenSrc[s.id] = 1;
+      return true;
     }).slice(0, MAX_SRC).map(function (s) {
       return {
         id: s.id,
@@ -7235,8 +7334,13 @@ window.FEATLAB_BODY = `
         _packed: String(s.img || '')
       };
     });
+    /* 重复 id / 指向已删源图的区域直接丢掉：留着会让 regionById 读错对象 */
+    var seenReg = Object.create(null);
     S.regions = (Array.isArray(d.regions) ? d.regions : []).filter(function (r) {
-      return r && typeof r.id === 'string' && Array.isArray(r.box) && r.box.length === 4 && sourceById(String(r.srcId || ''));
+      if (!r || typeof r.id !== 'string' || seenReg[r.id]) return false;
+      if (!Array.isArray(r.box) || r.box.length !== 4 || !sourceById(String(r.srcId || ''))) return false;
+      seenReg[r.id] = 1;
+      return true;
     }).slice(0, MAX_REG).map(function (r) {
       return {
         id: r.id,
@@ -7278,23 +7382,95 @@ window.FEATLAB_BODY = `
     S.tab = TAB_LIST.indexOf(d.tab) >= 0 ? d.tab : 'ext';
     S.edgeStep = [1, 5, 10].indexOf(Number(d.edgeStep)) >= 0 ? Number(d.edgeStep) : 1;
     S.lockRatio = !!d.lockRatio;
+  }
+
+  function loadState() {
+    var raw = null, bak = null;
+    try { raw = localStorage.getItem(STORE_KEY); } catch (e) { raw = null; }
+    var d = parseDraft(raw);
+    var fromBak = false;
+    if (!d) {
+      try { bak = localStorage.getItem(STORE_BAK_KEY); } catch (e) { bak = null; }
+      d = parseDraft(bak);
+      fromBak = !!d;
+    }
+    if (!d) {
+      if (raw) log('上次草稿无法解析，已按空白开始（原内容不可读）', 'warn');
+      return false;
+    }
+    adoptDraft(d);
     hydrateImages();
+    if (fromBak) {
+      log('主草稿损坏，已从上一次成功的备份恢复', 'warn');
+      saveSoon();          /* 把恢复出来的内容写回主稿 */
+    }
     return true;
   }
 
   /* 草稿里的图是 blob-store 存根；blobEnsure 读完 IDB 之前解析会原样返回 */
   function hydrateImages() {
     S.sources.forEach(function (s) {
-      if (!s._packed) return;
+      if (!s._packed || s._img || IMG[s.id]) return;
       var v = s._packed;
       if (typeof blobResolve === 'function') {
         try { v = blobResolve(v); } catch (e) { v = s._packed; }
       }
       if (typeof v === 'string' && v.indexOf('data:') === 0) {
         IMG[s.id] = v;
+        s._missing = false;
         loadSourceImage(s);
+        return;
       }
+      fetchSourceImage(s);
     });
+  }
+
+  /* 批量读回只覆盖「工作流 / 已注册根」引用到的存根；缓存里没有时按单条再问一次
+   * 磁盘资产库 / IndexedDB。两边都没有才判定丢失，界面如实说明，
+   * 不能一直停在「图像加载中…」让人以为还在加载。 */
+  function fetchSourceImage(s) {
+    if (!s || s._fetching || s._img || IMG[s.id]) return;
+    if (typeof blobResolveAsync !== 'function') { markSourceMissing(s); return; }
+    s._fetching = true;
+    Promise.resolve(blobResolveAsync(s._packed)).then(function (v) {
+      s._fetching = false;
+      if (typeof v === 'string' && v.indexOf('data:') === 0) {
+        IMG[s.id] = v;
+        s._missing = false;
+        loadSourceImage(s);
+        renderSources();
+        if (S.activeId === s.id) { syncUI(); draw(); }
+        return;
+      }
+      markSourceMissing(s);
+    }).catch(function () {
+      s._fetching = false;
+      markSourceMissing(s);
+    });
+  }
+
+  function markSourceMissing(s) {
+    if (!s || s._img || s._missing) return;
+    s._missing = true;
+    renderSources();
+    if (S.activeId === s.id) draw();
+    log('「' + s.name + '」的图片数据已丢失，请重新导入', 'err');
+  }
+
+  /* 草稿里的源图必须让 blob-store 知道「还有人引用」：
+   * 启动时它只按工作流 / 蓝图 / 已注册根去磁盘资产库读图，不注册就解不出存根；
+   * 更严重的是任何一次工作流保存触发的 blobGC 都会把这些图当垃圾删掉，
+   * 重启后只剩名字和尺寸 —— 用户看到的就是「数据损坏」。
+   * 直接读 localStorage 而不是内存里的 S：GC 可能在 App 还没打开时就跑了。 */
+  function draftBlobRoot() {
+    try {
+      var d = JSON.parse(localStorage.getItem(STORE_KEY) || 'null');
+      return d && Array.isArray(d.sources) ? d.sources : null;
+    } catch (e) { return null; }
+  }
+  function registerBlobRoot() {
+    if (typeof blobRegisterRoot !== 'function') return;
+    try { blobRegisterRoot(draftBlobRoot); } catch (e) { /* 存储不可用 */ }
   }
 
   function loadSourceImage(s) {
@@ -7354,9 +7530,9 @@ window.FEATLAB_BODY = `
     });
     if (!list.length) { status('没有可导入的图片'); return; }
     var room = MAX_SRC - S.sources.length;
-    if (room <= 0) { status('最多 3 张源图，先删掉一张再导入'); return; }
+    if (room <= 0) { status('最多 ' + MAX_SRC + ' 张源图，先删掉一张再导入'); return; }
     if (list.length > room) {
-      log('最多 3 张源图，只导入前 ' + room + ' 张', 'warn');
+      log('最多 ' + MAX_SRC + ' 张源图，只导入前 ' + room + ' 张', 'warn');
       list = list.slice(0, room);
     }
     for (var i = 0; i < list.length; i++) {
@@ -7416,7 +7592,9 @@ window.FEATLAB_BODY = `
 
   function snapshot() {
     return JSON.stringify({
-      sources: S.sources.map(function (s) { return { id: s.id, name: s.name, w: s.w, h: s.h }; }),
+      /* packed 是图片存根：撤销 / 重做不能把「还没解出来的图」变成空串，
+       * 否则下一次保存就把草稿里的图片引用彻底抹掉了 */
+      sources: S.sources.map(function (s) { return { id: s.id, name: s.name, w: s.w, h: s.h, packed: s._packed || '' }; }),
       regions: S.regions,
       activeId: S.activeId,
       selId: S.selId
@@ -7431,10 +7609,26 @@ window.FEATLAB_BODY = `
     var d = null;
     try { d = JSON.parse(str); } catch (e) { d = null; }
     if (!d) return;
-    S.sources = (d.sources || []).filter(function (s) { return IMG[s.id] || sourceById(s.id); });
+    var prev = Object.create(null);
+    S.sources.forEach(function (s) { prev[s.id] = s; });
+    S.sources = (d.sources || []).filter(function (s) { return IMG[s.id] || prev[s.id]; }).map(function (s) {
+      var old = prev[s.id] || {};
+      return {
+        id: s.id, name: s.name,
+        w: old.w || s.w, h: old.h || s.h,
+        _packed: old._packed || s.packed || '',
+        /* 撤销 / 重做会重建源图对象：必须把已解码的图一起带回来，
+         * 否则 draw() 拿不到 _img，画布直接变黑（只剩深色底）。 */
+        _img: old._img || null,
+        _missing: !!old._missing
+      };
+    });
     S.regions = d.regions || [];
     S.activeId = sourceById(d.activeId) ? d.activeId : (S.sources[0] ? S.sources[0].id : '');
     S.selId = regionById(d.selId) ? d.selId : '';
+    hydrateImages();
+    /* 被删掉又撤回来的图：对象没了但 IMG 里还有 dataURL，按 id 重新解码一次 */
+    S.sources.forEach(function (s) { if (!s._img && IMG[s.id]) loadSourceImage(s); });
     fitView();
     syncUI();
     saveNow();
@@ -7504,7 +7698,8 @@ window.FEATLAB_BODY = `
     S.sources.forEach(function (s, i) {
       var url = IMG[s.id] || '';
       html += '<div class="featlab-src' + (s.id === S.activeId ? ' on' : '') + '" data-src="' + s.id + '">' +
-        '<span class="featlab-src-thumb">' + (url ? '<img src="' + url + '" alt="">' : '<i>…</i>') + '</span>' +
+        '<span class="featlab-src-thumb">' + (url ? '<img src="' + url + '" alt="">' :
+          (s._missing ? '<i title="图片数据已丢失，请重新导入">!</i>' : '<i>…</i>')) + '</span>' +
         '<span class="featlab-src-meta"><b>图' + (i + 1) + ' · ' + esc(s.name) + '</b><i>' + s.w + '×' + s.h + '</i></span>' +
         '<button type="button" class="featlab-x" data-ract="del-src" data-src="' + s.id + '" title="移除这张图">×</button>' +
         '</div>';
@@ -8197,7 +8392,7 @@ window.FEATLAB_BODY = `
       ctx.fillStyle = 'rgba(255,255,255,.5)';
       ctx.font = '12px system-ui, sans-serif';
       ctx.textAlign = 'center';
-      ctx.fillText('图像加载中…', w / 2, h / 2);
+      ctx.fillText(src._missing ? '图片数据已丢失，请重新导入' : '图像加载中…', w / 2, h / 2);
       ctx.restore();
     }
   }
@@ -8725,6 +8920,7 @@ window.FEATLAB_BODY = `
     E.annState = $('#featlabAnnState');
     E.log = $('#featlabLog');
     E.status = $('#featlabStatus');
+    E.save = $('#featlabSave');
     E.req = $('#featlabReq');
     E.subject = $('#featlabSubject');
     E.scope = $('#featlabScope');
@@ -8967,6 +9163,13 @@ window.FEATLAB_BODY = `
     document.addEventListener('keydown', onKeyDown);
     document.addEventListener('keyup', onKeyUp);
     document.addEventListener('paste', onPaste);
+
+    /* 兜底：窗口隐藏 / 页面卸载前，把防抖中的改动立刻写下去 */
+    window.addEventListener('pagehide', flushSave);
+    window.addEventListener('beforeunload', flushSave);
+    document.addEventListener('visibilitychange', function () {
+      if (document.visibilityState === 'hidden') flushSave();
+    });
 
     if (typeof ResizeObserver === 'function' && E.viewport) {
       var ro = new ResizeObserver(function () {
@@ -9805,6 +10008,14 @@ window.FEATLAB_BODY = `
     log(restored
       ? '已恢复上次草稿 · ' + S.sources.length + ' 张图 / ' + S.regions.length + ' 个区域'
       : '就绪 · 导入图片开始提取特征', restored ? 'ok' : '');
+  }
+
+  /* 尽早注册：启动时 blobInit / 任何一次 persistFlows 触发的 blobGC 都要先看见这个根。
+   * blob-store 若晚于本脚本加载，则退到 DOM 就绪后再注册一次（重复注册会自动去重）。 */
+  registerBlobRoot();
+  if (typeof window.addEventListener === 'function') {
+    window.addEventListener('DOMContentLoaded', registerBlobRoot);
+    window.addEventListener('load', registerBlobRoot);
   }
 
   registerApp({
@@ -26690,6 +26901,23 @@ window.TPS_BODY = `
               </select>
             </label>
           </div>
+          <div class="tps-row">
+            <label class="tps-field">生图模型
+              <select class="tps-select" data-form="image.model">
+                <option value="">页面默认</option>
+                <option value="nano">Nano Banana 2</option>
+                <option value="gpt">GPT Image 2.5</option>
+              </select>
+            </label>
+            <label class="tps-field">生成数量
+              <select class="tps-select" data-form="image.count">
+                <option value="1">1 张</option>
+                <option value="2">2 张</option>
+                <option value="3">3 张</option>
+                <option value="4">4 张</option>
+              </select>
+            </label>
+          </div>
           <label class="tps-field">超时
             <input class="tps-input" type="number" min="10" max="900" step="10" data-form="image.timeout">
             <span class="tps-unit">秒</span>
@@ -27157,7 +27385,7 @@ window.TPS_BODY = `
       panel: 'image',
       selId: '',
       assets: [],
-      image: { prompt: '', mode: 'auto', ratio: '1:1', timeout: 240 },
+      image: { prompt: '', mode: 'auto', ratio: '1:1', model: '', count: 1, timeout: 240 },
       model: { mode: 'smart', version: 'P2.0', topology: '', faceCount: 0, count: 1, format: '', timeout: 420, multi: false },
       tex: { prompt: '', tile: 2, roughness: 0.62, metalness: 0, fromModel: true, timeout: 240 },
       stage: { grid: true, rotate: false, mat: 'texture', bg: 'studio' },
@@ -27313,7 +27541,7 @@ window.TPS_BODY = `
     showToken: 0,
     /* 内嵌 Tripo 网页。supported = 桌面外壳；bridge = 助手报告支持内嵌（CDP 端口已开）。
        只有两者同时成立才会显示「内嵌」按钮；否则所有流程保持原来的外部 Edge 逻辑。 */
-    embed: { supported: false, bridge: false, on: false, ready: false, wv: null }
+    embed: { supported: false, bridge: false, on: false, ready: false, wv: null, zoom: 1, dock: null, ro: null, syncTimer: 0, bound: false }
   };
   var E = {};
   var viewport2d = null;
@@ -27336,6 +27564,9 @@ window.TPS_BODY = `
           });
         }
       });
+      // 生图数量只允许 1–4；模型留空表示沿用页面当前设置
+      s.image.count = [1, 2, 3, 4].indexOf(Number(s.image.count)) >= 0 ? Number(s.image.count) : 1;
+      s.image.model = typeof s.image.model === 'string' ? s.image.model : '';
       if (parsed.stage && typeof parsed.stage === 'object') {
         Object.keys(s.stage).forEach(function (f) {
           if (parsed.stage[f] !== undefined && parsed.stage[f] !== null) s.stage[f] = parsed.stage[f];
@@ -27952,6 +28183,7 @@ window.TPS_BODY = `
       }
       return;
     }
+    bindEmbedDock();
     renderEmbedButton();
   }
 
@@ -27965,9 +28197,84 @@ window.TPS_BODY = `
     if (E.embedState) E.embedState.textContent = text;
   }
 
+  /* 内嵌页必须挂在「从不搬动」的节点上。
+   * 桌面壳切 App 时会把整个窗口节点搬进 / 搬出 #deskAppHost，而 <webview> 跟着
+   * 祖先节点换父节点时，Electron 会销毁 guest 并重新加载 —— 表现就是切一次标签
+   * 浏览器「重启」一次，登录态和正在生成的页面全丢。
+   * 所以把 webview 挂到 #deskAppCanvas 下的固定坞里，再按 .tps-embed-host 的位置铺上去；
+   * 坞本身只在这个画布里移动，不会被桌面壳搬走。 */
+  function ensureEmbedDock() {
+    if (RT.embed.dock && RT.embed.dock.isConnected) return RT.embed.dock;
+    var canvas = document.getElementById('deskAppCanvas');
+    if (!canvas) return null;
+    var d = document.createElement('div');
+    d.className = 'tps-embed-dock';
+    d.setAttribute('data-role', 'embedDock');
+    canvas.appendChild(d);
+    RT.embed.dock = d;
+    return d;
+  }
+
+  function syncEmbedDock() {
+    var dock = RT.embed.dock;
+    if (!dock || !dock.isConnected) return;
+    var canvas = dock.parentElement;
+    var host = E.embedHost;
+    var win = E.body ? E.body.closest('.os-win') : null;
+    var mounted = !!(win && win.parentElement && win.parentElement.id === 'deskAppHost' && !win.classList.contains('hidden'));
+    var active = mounted && !!RT.embed.on && !!host &&
+      !(E.embed && (E.embed.classList.contains('hidden') || E.embed.classList.contains('is-off')));
+    if (!active) {
+      /* 窗口不在 App 页 / 内嵌收起：把坞挪到屏幕外并保持整屏尺寸。
+         只藏不缩：视口一旦变成 0，助手的所有坐标点击都会落空。 */
+      dock.style.left = '-20000px';
+      dock.style.top = '0px';
+      dock.style.width = '100vw';
+      dock.style.height = '100vh';
+      return;
+    }
+    /* 用 offset 链而不是 getBoundingClientRect：App 页翻页是 rotateY 透视动画，
+     * 投影后的矩形不能直接相减（实测中途会偏出上千像素）。offset 与 transform 无关，
+     * 坞和窗口又在对同一平面上，翻页过程中也始终贴合。 */
+    var x = 0, y = 0, n = host, stop = canvas;
+    while (n && n !== stop) { x += n.offsetLeft; y += n.offsetTop; n = n.offsetParent; }
+    if (n !== stop || !host.offsetWidth || !host.offsetHeight) return;
+    dock.style.left = x + 'px';
+    dock.style.top = y + 'px';
+    dock.style.width = host.offsetWidth + 'px';
+    dock.style.height = host.offsetHeight + 'px';
+  }
+
+  function scheduleEmbedDock() {
+    if (RT.embed.syncTimer) return;
+    RT.embed.syncTimer = requestAnimationFrame(function () {
+      RT.embed.syncTimer = 0;
+      syncEmbedDock();
+    });
+  }
+
+  function bindEmbedDock() {
+    if (RT.embed.bound) return;
+    RT.embed.bound = true;
+    window.addEventListener('resize', scheduleEmbedDock);
+    /* 切 App / 回桌面时窗口节点会被搬走或改尺寸：先对齐一次，等翻页动画走完再补两次 */
+    ['openagi:app-mounted', 'openagi:app-restored'].forEach(function (name) {
+      window.addEventListener(name, function () {
+        scheduleEmbedDock();
+        setTimeout(syncEmbedDock, 320);
+        setTimeout(syncEmbedDock, 640);
+      });
+    });
+    if (window.ResizeObserver) {
+      RT.embed.ro = new ResizeObserver(scheduleEmbedDock);
+      if (E.embedHost) RT.embed.ro.observe(E.embedHost);
+    }
+  }
+
   function createWebview() {
     if (RT.embed.wv && RT.embed.wv.isConnected) return RT.embed.wv;
-    if (!E.embedHost) return null;
+    var dock = ensureEmbedDock();
+    if (!dock) return null;
     var wv = document.createElement('webview');
     wv.className = 'tps-embedview';
     /* 分区由主进程白名单放行：登录态独立于「浏览器」App，下载落到 tripo_out。
@@ -27989,8 +28296,12 @@ window.TPS_BODY = `
       RT.embed.ready = true;
       embedState('已就绪');
       if (E.embedNote) E.embedNote.classList.add('hidden');
+      scheduleEmbedZoom();
     });
-    wv.addEventListener('did-stop-loading', function () { if (RT.embed.ready) embedState('已就绪'); });
+    wv.addEventListener('did-stop-loading', function () {
+      if (RT.embed.ready) embedState('已就绪');
+      scheduleEmbedZoom();
+    });
     wv.addEventListener('did-fail-load', function (ev) {
       if (ev && ev.errorCode === -3) return; // 主动跳转打断的加载，不算失败
       embedState('加载失败');
@@ -27999,9 +28310,10 @@ window.TPS_BODY = `
         E.embedNote.classList.remove('hidden');
       }
     });
-    E.embedHost.appendChild(wv);
+    dock.appendChild(wv);
     RT.embed.wv = wv;
     if (E.embedNote) E.embedNote.classList.add('hidden');
+    syncEmbedDock();
     return wv;
   }
 
@@ -28023,6 +28335,27 @@ window.TPS_BODY = `
     });
   }
 
+  /* 内嵌页按宿主宽度自适应：Tripo Studio 是宽屏布局，窗口不够宽时整页会被横向裁切。
+     宿主宽度 ≥ 1280 用 1:1；更窄时等比缩小（最低 0.6）。只有桌面 webview 支持
+     setZoomFactor，浏览器环境自动跳过。 */
+  var embedZoomTimer = 0;
+  function fitEmbedZoom() {
+    var wv = RT.embed.wv;
+    if (!wv || typeof wv.setZoomFactor !== 'function') return;
+    var w = E.embedHost ? E.embedHost.clientWidth : 0;
+    if (!w) return;
+    var k = w >= 1280 ? 1 : Math.max(0.6, Math.round((w / 1280) * 100) / 100);
+    if (Math.abs((RT.embed.zoom || 1) - k) < 0.01) return;
+    try {
+      wv.setZoomFactor(k);
+      RT.embed.zoom = k;
+    } catch (e) { /* 老版本 webview 没有 zoom，保持原样 */ }
+  }
+  function scheduleEmbedZoom() {
+    clearTimeout(embedZoomTimer);
+    embedZoomTimer = setTimeout(fitEmbedZoom, 120);
+  }
+
   /* 收起用 is-off（visibility），不用 display:none：webview 一旦没有尺寸，
      guest 会白屏，登录态和正在生成的页面都会跟着出问题。 */
   function showEmbed(on) {
@@ -28036,14 +28369,18 @@ window.TPS_BODY = `
     }
     RT.embed.on = !!on;
     renderEmbedButton();
+    if (E.app) E.app.classList.toggle('is-embed', !!on);
     if (!E.embed) return;
     if (on) {
       E.embed.classList.remove('hidden');
       E.embed.classList.remove('is-off');
       createWebview();
+      scheduleEmbedZoom();
+      scheduleEmbedDock();
       log('内嵌 Tripo 页面已打开');
     } else {
       E.embed.classList.add('is-off');
+      scheduleEmbedDock();
       log('已切回编辑器（内嵌页面保持运行）');
     }
   }
@@ -28160,25 +28497,34 @@ window.TPS_BODY = `
         signal: signal,
         timeoutSec: S.image.timeout,
         ratio: S.image.ratio,
-        mode: S.image.mode === 'auto' ? '' : S.image.mode
+        mode: S.image.mode === 'auto' ? '' : S.image.mode,
+        version: S.image.model || '',
+        count: Number(S.image.count) || 1
       });
-      var a = {
-        kind: 'image',
-        url: r.url,
-        file: r.file || '',
-        name: r.file || '生成图像',
-        prompt: prompt,
-        meta: {
-          source: 'tripo-web',
-          ratio: S.image.ratio,
-          mode: S.image.mode,
-          refs: refs.length,
-          durationMs: Date.now() - t0
-        }
-      };
-      addAsset(a);
-      log('图像生成完成 · ' + fmtDur(Date.now() - t0));
-      toast('图像已生成并载入编辑器');
+      var results = (r.results && r.results.length) ? r.results : [{ url: r.url, file: r.file }];
+      var firstId = '';
+      results.forEach(function (it, i) {
+        var a = addAsset({
+          kind: 'image',
+          url: it.url,
+          file: it.file || '',
+          name: it.file || ('生成图像' + (results.length > 1 ? ' ' + (i + 1) : '')),
+          prompt: prompt,
+          meta: {
+            source: 'tripo-web',
+            ratio: S.image.ratio,
+            mode: S.image.mode,
+            model: S.image.model || '',
+            count: results.length,
+            refs: refs.length,
+            durationMs: Date.now() - t0
+          }
+        }, { select: false });
+        if (!firstId) firstId = a.id;
+      });
+      if (firstId) await selectAsset(firstId);
+      log('图像生成完成 · ' + results.length + ' 张 · ' + fmtDur(Date.now() - t0));
+      toast(results.length > 1 ? '已生成 ' + results.length + ' 张图像并载入编辑器' : '图像已生成并载入编辑器');
       refreshStatus(false);
     });
   }
@@ -28912,6 +29258,8 @@ window.TPS_BODY = `
    * ------------------------------------------------------------------ */
   function setPanel(name) {
     if (['image', 'model', 'texture', 'assets'].indexOf(name) < 0) return;
+    /* 内嵌网页独占窗口时，选面板意味着回到编辑器（rail / 快捷键都能触发） */
+    if (RT.embed.on) showEmbed(false);
     S.panel = name;
     E.app.setAttribute('data-panel', name);
     $$('.tps-rail-btn').forEach(function (b) { b.classList.toggle('is-on', b.getAttribute('data-panel') === name); });
@@ -29295,6 +29643,11 @@ window.TPS_BODY = `
     });
 
     window.addEventListener('beforeunload', saveNow);
+
+    /* 窗口缩放时重新计算内嵌页缩放比例，避免改窗口后又出现横向裁切 */
+    window.addEventListener('resize', function () {
+      if (RT.embed.on) scheduleEmbedZoom();
+    });
   }
 
   /* ------------------------------------------------------------------ *
