@@ -1,15 +1,33 @@
 /* 特征提取台（apps/featlab）
  * 选择器统一以 .featlab-* / .os-win.featlab 前缀开头，避免注入后波及别的 App。
- * 不写窗口尺寸，尺寸交给 .dapp-host .os-win。 */
+ * 不写窗口尺寸，尺寸交给 .dapp-host .os-win。
+ *
+ * 设计口径：
+ *   · 一个设计 token 表（--fl-*），控件高度统一 24 / 28 / 30，圆角统一 6 / 8 / 10；
+ *   · 顶栏只放全局动作，三栏各自承担「输入 → 编辑 → 产出」；
+ *   · 画布是视觉重心（深色），两侧面板与表单保持浅色低对比，避免抢注意力。 */
 
 .os-win.featlab {
-  --fl-line: #e3e7ee;
-  --fl-ink: #222836;
-  --fl-dim: #727d91;
-  --fl-soft: #f4f7fb;
-  --fl-accent: #4a7dd3;
-  --fl-accent-soft: #edf3fd;
-  --fl-danger: #d15454;
+  --fl-bg: #f4f6f9;
+  --fl-panel: #f8f9fb;
+  --fl-surface: #ffffff;
+  --fl-line: #e5e8ee;
+  --fl-line-2: #d5dbe5;
+  --fl-ink: #1e2532;
+  --fl-ink-2: #465166;
+  --fl-dim: #7c8798;
+  --fl-faint: #9aa4b4;
+  --fl-accent: #3d6fd6;
+  --fl-accent-2: #2f5cbb;
+  --fl-accent-soft: #eef3fd;
+  --fl-ok: #2c7a55;
+  --fl-warn: #a97a1b;
+  --fl-danger: #cd4d4d;
+  --fl-r-sm: 5px;
+  --fl-r: 7px;
+  --fl-r-lg: 10px;
+  --fl-shadow-1: 0 1px 2px rgba(23, 35, 58, .06);
+  --fl-shadow-2: 0 10px 28px rgba(23, 35, 58, .1);
 }
 
 .featlab-shell {
@@ -17,13 +35,13 @@
   min-height: 0;
   display: flex;
   flex-direction: column;
-  gap: 0;
   border: 1px solid var(--fl-line);
   border-radius: 12px;
   overflow: hidden;
-  background: #fff;
+  background: var(--fl-bg);
   color: var(--fl-ink);
   font-size: 12px;
+  -webkit-font-smoothing: antialiased;
   /* 右键菜单的定位基准。不能用 position:fixed —— 桌面壳里有 transform 的祖先，
      fixed 会以那个祖先为包含块，菜单就会偏移到指针以外的位置。 */
   position: relative;
@@ -36,101 +54,135 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: 10px 16px;
   flex-wrap: wrap;
-  padding: 9px 12px;
-  background: linear-gradient(180deg, #fbfcff 0%, #f5f8fd 100%);
+  padding: 8px 12px;
+  background: var(--fl-surface);
   border-bottom: 1px solid var(--fl-line);
 }
 
 .featlab-brand {
   display: flex;
   align-items: center;
-  gap: 9px;
+  gap: 10px;
   min-width: 0;
 }
 
 .featlab-mark {
-  width: 32px;
-  height: 32px;
-  border-radius: 9px;
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
   background: var(--fl-accent-soft);
   color: var(--fl-accent);
+  box-shadow: inset 0 0 0 1px rgba(61, 111, 214, .14);
   display: grid;
   place-items: center;
   flex: none;
 }
 
-.featlab-mark svg { width: 21px; height: 21px; }
+.featlab-mark svg { width: 20px; height: 20px; }
 
-.featlab-brand-t { display: flex; flex-direction: column; line-height: 1.25; min-width: 0; }
-.featlab-brand-t b { font-size: 13.5px; letter-spacing: .2px; }
-.featlab-brand-t i { font-style: normal; font-size: 10.5px; color: var(--fl-dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.featlab-brand-t { display: flex; flex-direction: column; line-height: 1.3; min-width: 0; }
+.featlab-brand-t b { font-size: 13.5px; letter-spacing: .2px; color: var(--fl-ink); }
+.featlab-brand-t i {
+  font-style: normal;
+  font-size: 10px;
+  color: var(--fl-faint);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 
 .featlab-tools {
   display: flex;
   align-items: center;
-  gap: 5px;
+  gap: 8px;
   flex-wrap: wrap;
 }
 
-.featlab-toolgrp {
+.featlab-cluster {
   display: inline-flex;
   align-items: center;
   gap: 2px;
   padding: 2px;
   border-radius: 8px;
-  background: #e9eef6;
+  background: #eef1f6;
 }
 
 .featlab-tool {
   border: 0;
   background: transparent;
-  color: #49556a;
-  height: 25px;
+  color: #4c586c;
+  height: 24px;
   padding: 0 10px;
   border-radius: 6px;
   font-size: 11.5px;
   cursor: pointer;
+  transition: background .12s, color .12s;
 }
 
-.featlab-tool:hover { background: rgba(255, 255, 255, .6); }
+.featlab-tool:hover { background: rgba(255, 255, 255, .7); }
 .featlab-tool.on {
   background: #fff;
   color: var(--fl-accent);
   font-weight: 600;
-  box-shadow: 0 1px 2px rgba(28, 43, 72, .14);
+  box-shadow: var(--fl-shadow-1);
+}
+
+.featlab-cluster .featlab-btn {
+  height: 24px;
+  padding: 0 9px;
+  border-color: transparent;
+  background: transparent;
+  box-shadow: none;
+}
+.featlab-cluster .featlab-btn:hover {
+  background: #fff;
+  border-color: transparent;
+  box-shadow: var(--fl-shadow-1);
+}
+.featlab-cluster .featlab-btn.sq { width: 24px; padding: 0; font-size: 14px; }
+
+.featlab-zoom {
+  min-width: 40px;
+  text-align: center;
+  font-size: 11px;
+  color: #5a667a;
+  font-variant-numeric: tabular-nums;
 }
 
 .featlab-btn {
-  border: 1px solid var(--fl-line);
-  background: #fff;
-  color: #3c475c;
-  height: 27px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--fl-line-2);
+  background: var(--fl-surface);
+  color: #3b465a;
+  height: 28px;
   padding: 0 11px;
-  border-radius: 7px;
+  border-radius: var(--fl-r);
   font-size: 11.5px;
+  line-height: 1;
   cursor: pointer;
   white-space: nowrap;
-  transition: background .12s, border-color .12s;
+  transition: background .12s, border-color .12s, box-shadow .12s;
 }
-.featlab-btn:hover { background: #f3f6fb; border-color: #ccd5e3; }
-.featlab-btn:active { transform: translateY(1px); }
+.featlab-btn:hover { background: #f5f7fb; border-color: #c3ccda; }
+.featlab-btn:active { background: #eef2f8; }
 .featlab-btn.primary {
   background: var(--fl-accent);
   border-color: var(--fl-accent);
   color: #fff;
   font-weight: 600;
+  box-shadow: 0 1px 2px rgba(45, 86, 170, .26);
 }
-.featlab-btn.primary:hover { background: #3f6fc1; border-color: #3f6fc1; }
+.featlab-btn.primary:hover { background: var(--fl-accent-2); border-color: var(--fl-accent-2); }
 .featlab-btn.ghost { background: transparent; border-color: transparent; color: var(--fl-dim); }
-.featlab-btn.ghost:hover { background: #eef2f8; color: #3c475c; }
+.featlab-btn.ghost:hover { background: #eef2f8; color: #3b465a; }
 .featlab-btn.sm { height: 24px; padding: 0 9px; font-size: 11px; }
-.featlab-btn.sq { width: 27px; padding: 0; font-size: 14px; line-height: 1; }
-.featlab-btn:disabled { opacity: .5; cursor: default; }
-
-.featlab-sep { width: 1px; height: 18px; background: var(--fl-line); margin: 0 2px; }
-.featlab-zoom { min-width: 38px; text-align: center; font-size: 11px; color: var(--fl-dim); font-variant-numeric: tabular-nums; }
+.featlab-btn.sq { width: 28px; padding: 0; font-size: 14px; }
+.featlab-btn:disabled { opacity: .45; cursor: not-allowed; }
+.featlab-import { height: 30px; padding: 0 14px; }
 
 /* ---------- 主体三栏 ---------- */
 
@@ -138,71 +190,100 @@
   flex: 1;
   min-height: 0;
   display: flex;
+  background: var(--fl-bg);
 }
 
+/* ---------- 左栏：源图 / 特征区域 ---------- */
+
 .featlab-rail {
-  width: 232px;
+  width: 238px;
   flex: none;
   min-height: 0;
   display: flex;
   flex-direction: column;
-  background: #f7f9fc;
+  background: var(--fl-panel);
   border-right: 1px solid var(--fl-line);
 }
 
-.featlab-block { display: flex; flex-direction: column; min-height: 0; border-bottom: 1px solid var(--fl-line); }
-.featlab-block.grow { flex: 1; border-bottom: 0; }
+.featlab-block { display: flex; flex-direction: column; min-height: 0; }
+.featlab-block + .featlab-block { border-top: 1px solid var(--fl-line); }
+.featlab-block.grow { flex: 1; }
+
+/* 源图最多 9 张：超出时让列表自己滚，别把下面的特征区域挤没 */
+.featlab-srcblock { flex: 0 1 auto; max-height: 48%; }
+.featlab-srcblock .featlab-srcs { flex: 1; min-height: 0; overflow-y: auto; }
 
 .featlab-block-h {
   flex: none;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 8px 10px 6px;
+  gap: 8px;
+  padding: 10px 12px 7px;
 }
-.featlab-block-h b { font-size: 11.5px; letter-spacing: .3px; }
-.featlab-block-h span { font-size: 10px; color: var(--fl-dim); }
+.featlab-block-h b {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: .4px;
+  color: #3a4558;
+}
+.featlab-block-side { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+.featlab-count { font-style: normal; font-size: 9.5px; color: var(--fl-dim); font-variant-numeric: tabular-nums; }
+.featlab-hint { font-style: normal; font-size: 9.5px; color: var(--fl-faint); white-space: nowrap; }
 
-.featlab-srcs { padding: 0 8px 8px; display: flex; flex-direction: column; gap: 5px; }
+.featlab-srcs { padding: 0 10px 10px; display: flex; flex-direction: column; gap: 6px; }
 
 .featlab-src {
   position: relative;
   display: flex;
   align-items: center;
-  gap: 7px;
-  padding: 5px 6px;
+  gap: 9px;
+  padding: 6px;
   border: 1px solid transparent;
   border-radius: 8px;
-  background: #fff;
+  background: var(--fl-surface);
+  box-shadow: var(--fl-shadow-1);
   cursor: pointer;
+  transition: border-color .12s, box-shadow .12s;
 }
-.featlab-src:hover { border-color: #d5deea; }
-.featlab-src.on { border-color: var(--fl-accent); box-shadow: 0 0 0 2px rgba(74, 125, 211, .12); }
+.featlab-src:hover { border-color: #c9d4e6; }
+.featlab-src.on {
+  border-color: var(--fl-accent);
+  box-shadow: 0 0 0 2px rgba(61, 111, 214, .12);
+}
 
 .featlab-src-thumb {
-  width: 34px;
-  height: 34px;
+  width: 38px;
+  height: 38px;
   flex: none;
   border-radius: 6px;
   overflow: hidden;
-  background: #e8edf5;
+  background: #e9edf4;
   display: grid;
   place-items: center;
-  color: #93a0b5;
+  color: #8d99ac;
   font-size: 12px;
 }
 .featlab-src-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.featlab-src-thumb i { font-style: normal; }
 
-.featlab-src-meta { display: flex; flex-direction: column; min-width: 0; line-height: 1.3; }
-.featlab-src-meta b { font-size: 11px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.featlab-src-meta i { font-style: normal; font-size: 9.5px; color: var(--fl-dim); font-variant-numeric: tabular-nums; }
+.featlab-src-meta { display: flex; flex-direction: column; min-width: 0; line-height: 1.35; }
+.featlab-src-meta b {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--fl-ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.featlab-src-meta i { font-style: normal; font-size: 9.5px; color: var(--fl-faint); font-variant-numeric: tabular-nums; }
 
 .featlab-x {
   position: absolute;
-  top: 3px;
-  right: 3px;
-  width: 17px;
-  height: 17px;
+  top: 4px;
+  right: 4px;
+  width: 18px;
+  height: 18px;
   border: 0;
   border-radius: 50%;
   background: rgba(30, 38, 52, .55);
@@ -211,42 +292,66 @@
   line-height: 1;
   cursor: pointer;
   opacity: 0;
-  transition: opacity .12s;
+  transition: opacity .12s, background .12s;
 }
 .featlab-src:hover .featlab-x { opacity: 1; }
 .featlab-x:hover { background: var(--fl-danger); }
 
 .featlab-src-add {
-  height: 30px;
+  height: 32px;
   border: 1px dashed #c6d1e2;
   border-radius: 8px;
   background: transparent;
   color: #6b7a92;
   font-size: 11px;
   cursor: pointer;
+  transition: border-color .12s, color .12s, background .12s;
 }
-.featlab-src-add:hover { border-color: var(--fl-accent); color: var(--fl-accent); background: #fff; }
+.featlab-src-add:hover { border-color: var(--fl-accent); color: var(--fl-accent); background: var(--fl-surface); }
 
-.featlab-list { flex: 1; min-height: 0; overflow: auto; padding: 2px 8px 8px; display: flex; flex-direction: column; gap: 4px; }
+.featlab-list {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 2px 10px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
 
-.featlab-none { padding: 18px 10px; text-align: center; font-size: 11px; line-height: 1.7; color: var(--fl-dim); }
+.featlab-none {
+  margin: 6px 0;
+  padding: 20px 12px;
+  border: 1px dashed var(--fl-line-2);
+  border-radius: var(--fl-r-lg);
+  background: var(--fl-surface);
+  text-align: center;
+  font-size: 10.5px;
+  line-height: 1.75;
+  color: var(--fl-dim);
+}
 
 .featlab-row {
   display: grid;
-  grid-template-columns: 21px minmax(0, 1fr) auto;
+  grid-template-columns: 22px minmax(0, 1fr) auto;
   align-items: center;
-  gap: 6px;
-  padding: 5px 6px;
+  gap: 7px;
+  padding: 6px 7px;
   border: 1px solid transparent;
   border-radius: 8px;
   cursor: pointer;
+  transition: background .12s, border-color .12s;
 }
-.featlab-row:hover { background: #eef2f9; }
-.featlab-row.sel { background: #fff; border-color: #cfdcf1; box-shadow: 0 1px 3px rgba(37, 59, 96, .08); }
+.featlab-row:hover { background: #eef2f8; }
+.featlab-row.sel {
+  background: var(--fl-surface);
+  border-color: #c9d8f0;
+  box-shadow: 0 1px 3px rgba(31, 51, 88, .09);
+}
 
 .featlab-num {
-  width: 21px;
-  height: 21px;
+  width: 22px;
+  height: 22px;
   border-radius: 6px;
   background: var(--c, #5b8fd9);
   color: #fff;
@@ -257,8 +362,8 @@
   flex: none;
 }
 
-.featlab-row-main { display: flex; flex-direction: column; min-width: 0; line-height: 1.3; }
-.featlab-row-main i { font-style: normal; font-size: 9.5px; color: var(--fl-dim); font-variant-numeric: tabular-nums; }
+.featlab-row-main { display: flex; flex-direction: column; min-width: 0; line-height: 1.35; }
+.featlab-row-main i { font-style: normal; font-size: 9.5px; color: var(--fl-faint); font-variant-numeric: tabular-nums; }
 
 .featlab-row-name {
   width: 100%;
@@ -293,10 +398,10 @@
 .featlab-row-note:focus {
   background: #f7faff;
   border-bottom-color: var(--fl-accent);
-  box-shadow: 0 0 0 2px rgba(74, 125, 211, .12);
+  box-shadow: 0 0 0 2px rgba(61, 111, 214, .12);
 }
 
-.featlab-row-acts { display: flex; gap: 1px; opacity: .4; transition: opacity .12s; }
+.featlab-row-acts { display: flex; gap: 1px; opacity: .35; transition: opacity .12s; }
 .featlab-row:hover .featlab-row-acts, .featlab-row.sel .featlab-row-acts { opacity: 1; }
 .featlab-row-acts button {
   width: 19px;
@@ -315,10 +420,10 @@
 .featlab-listfoot {
   flex: none;
   display: flex;
-  gap: 5px;
-  padding: 7px 8px;
+  gap: 6px;
+  padding: 8px 10px;
   border-top: 1px solid var(--fl-line);
-  background: #f7f9fc;
+  background: var(--fl-panel);
 }
 
 /* ---------- 中央画布 ---------- */
@@ -330,18 +435,18 @@
   display: flex;
   flex-direction: column;
   gap: 8px;
-  padding: 9px 10px 10px;
-  background: #edf1f7;
+  padding: 10px;
+  background: var(--fl-bg);
 }
 
 .featlab-viewwrap {
   position: relative;
   flex: 1;
   min-height: 0;
-  border-radius: 9px;
+  border-radius: var(--fl-r-lg);
   overflow: hidden;
-  background: #12161d;
-  box-shadow: inset 0 0 0 1px rgba(14, 20, 30, .6);
+  background: #10141a;
+  box-shadow: inset 0 0 0 1px rgba(12, 17, 25, .55), var(--fl-shadow-1);
 }
 
 .featlab-viewwrap canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; }
@@ -351,7 +456,7 @@
   inset: 0;
   display: grid;
   place-items: center;
-  background: radial-gradient(circle at 50% 42%, #202838 0%, #12161d 70%);
+  background: radial-gradient(circle at 50% 42%, #202838 0%, #10141a 72%);
   pointer-events: none;
 }
 .featlab-empty.hide { display: none; }
@@ -360,17 +465,28 @@
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 7px;
-  padding: 26px 34px;
-  border: 1px dashed rgba(255, 255, 255, .18);
+  gap: 8px;
+  padding: 28px 38px;
+  border: 1px dashed rgba(255, 255, 255, .16);
   border-radius: 12px;
   background: rgba(255, 255, 255, .03);
   text-align: center;
   pointer-events: auto;
 }
+.featlab-empty-ico {
+  width: 44px;
+  height: 44px;
+  border-radius: 12px;
+  display: grid;
+  place-items: center;
+  background: rgba(255, 255, 255, .06);
+  color: #9db3d6;
+  margin-bottom: 2px;
+}
+.featlab-empty-ico svg { width: 24px; height: 24px; }
 .featlab-empty-card b { color: #e9eef7; font-size: 14px; font-weight: 600; }
-.featlab-empty-card span { color: #8d99ad; font-size: 11px; }
-.featlab-empty-card .featlab-btn { margin-top: 4px; }
+.featlab-empty-card > span { color: #8d99ad; font-size: 11px; }
+.featlab-empty-card .featlab-btn { margin-top: 6px; }
 
 .featlab-hud {
   position: absolute;
@@ -380,8 +496,8 @@
   gap: 10px;
   padding: 3px 9px;
   border-radius: 6px;
-  background: rgba(6, 9, 14, .55);
-  color: rgba(255, 255, 255, .68);
+  background: rgba(8, 11, 17, .62);
+  color: rgba(255, 255, 255, .7);
   font-size: 10.5px;
   font-variant-numeric: tabular-nums;
   pointer-events: none;
@@ -427,111 +543,184 @@
 
 .featlab-inspect {
   flex: none;
-  min-height: 66px;
-  padding: 8px 10px;
-  border-radius: 9px;
-  background: #fff;
+  min-height: 74px;
+  max-height: 158px;
+  padding: 9px 11px 10px;
+  border-radius: var(--fl-r-lg);
+  background: var(--fl-surface);
   border: 1px solid var(--fl-line);
+  box-shadow: var(--fl-shadow-1);
   overflow: auto;
 }
 
-.featlab-insp-empty { display: flex; align-items: center; gap: 8px; min-height: 48px; color: var(--fl-dim); }
+.featlab-insp-empty { display: flex; align-items: center; gap: 9px; min-height: 52px; color: var(--fl-dim); }
 .featlab-insp-empty b {
   flex: none;
   font-size: 10.5px;
   font-weight: 600;
   color: #5c6a80;
-  padding: 3px 7px;
+  padding: 4px 8px;
   border-radius: 5px;
   background: #eef2f8;
 }
-.featlab-insp-empty span { font-size: 11px; line-height: 1.5; }
+.featlab-insp-empty span { font-size: 11px; line-height: 1.55; }
 
-.featlab-insp-head { display: flex; align-items: center; gap: 7px; margin-bottom: 6px; }
+.featlab-insp-head { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
 .featlab-insp-head b { font-size: 12px; }
-.featlab-insp-head i { font-style: normal; font-size: 10px; color: var(--fl-dim); }
+.featlab-insp-head i {
+  font-style: normal;
+  font-size: 10px;
+  color: var(--fl-faint);
+  margin-left: auto;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
 
-.featlab-insp-fields { display: flex; align-items: flex-end; gap: 7px; flex-wrap: wrap; }
-.featlab-insp-fields label { display: flex; flex-direction: column; gap: 2px; }
+.featlab-insp-fields { display: flex; align-items: flex-end; gap: 6px; flex-wrap: wrap; }
+.featlab-insp-fields label { display: flex; flex-direction: column; gap: 3px; }
 .featlab-insp-fields label span { font-size: 9px; color: var(--fl-dim); letter-spacing: .2px; }
-.featlab-insp-fields label.wide input { width: 124px; }
+.featlab-insp-fields label.wide input { width: 118px; }
 .featlab-insp-fields input {
-  width: 56px;
-  height: 25px;
-  border: 1px solid var(--fl-line);
+  width: 54px;
+  height: 26px;
+  border: 1px solid var(--fl-line-2);
   border-radius: 6px;
-  padding: 0 6px;
+  padding: 0 7px;
   font-size: 11px;
   color: var(--fl-ink);
   background: #fff;
   outline: none;
+  font-variant-numeric: tabular-nums;
+  transition: border-color .12s, box-shadow .12s;
 }
-.featlab-insp-fields input:focus { border-color: var(--fl-accent); box-shadow: 0 0 0 2px rgba(74, 125, 211, .12); }
+.featlab-insp-fields .featlab-btn.sm { height: 26px; }
+.featlab-insp-fields input:focus { border-color: var(--fl-accent); box-shadow: 0 0 0 3px rgba(61, 111, 214, .12); }
 
-/* ---------- 右侧面板 ---------- */
+/* ---------- 右栏 ---------- */
 
 .featlab-panel {
-  width: 330px;
+  width: 338px;
   flex: none;
   min-height: 0;
   display: flex;
   flex-direction: column;
-  background: #fbfcfe;
+  background: var(--fl-surface);
   border-left: 1px solid var(--fl-line);
   /* 滚动的只有 tabwrap：分页条与日志要一直看得见，不能跟着表单滚走 */
   overflow: hidden;
 }
 
-.featlab-sec { flex: none; padding: 11px 13px 12px; border-bottom: 1px solid var(--fl-line); }
-.featlab-sec.grow { flex: 1; border-bottom: 0; min-height: 0; }
+.featlab-tabs {
+  flex: none;
+  display: flex;
+  align-items: stretch;
+  padding: 0 8px;
+  background: var(--fl-surface);
+  border-bottom: 1px solid var(--fl-line);
+}
 
-.featlab-sec-h { display: flex; align-items: baseline; justify-content: space-between; margin-bottom: 8px; }
-.featlab-sec-h b { font-size: 11.5px; letter-spacing: .3px; }
-.featlab-sec-h span { font-size: 9.5px; color: var(--fl-dim); }
+.featlab-tab {
+  flex: 1;
+  position: relative;
+  height: 36px;
+  border: 0;
+  background: transparent;
+  color: #66738a;
+  font-size: 11.5px;
+  cursor: pointer;
+  transition: color .12s;
+}
+.featlab-tab::after {
+  content: '';
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  bottom: -1px;
+  height: 2px;
+  border-radius: 2px;
+  background: transparent;
+}
+.featlab-tab:hover { color: #3d495d; }
+.featlab-tab.on { color: var(--fl-accent); font-weight: 600; }
+.featlab-tab.on::after { background: var(--fl-accent); }
 
-.featlab-field { display: flex; flex-direction: column; gap: 3px; margin-bottom: 7px; min-width: 0; }
-.featlab-field > span { font-size: 10px; color: var(--fl-dim); }
-.featlab-field input, .featlab-field select, .featlab-field textarea {
+.featlab-tabwrap { flex: 1; min-height: 0; overflow: auto; }
+.featlab-tabpage { display: none; }
+.featlab-tabpage.on { display: block; }
+
+.featlab-sec { padding: 12px 14px 13px; border-bottom: 1px solid var(--fl-line); }
+.featlab-sec:last-child { border-bottom: 0; }
+.featlab-sec.grow { flex: 1; min-height: 0; }
+
+.featlab-sec-h { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; margin-bottom: 9px; }
+.featlab-sec-h b { font-size: 11px; font-weight: 600; letter-spacing: .4px; color: #333e52; }
+.featlab-sec-h span { font-size: 9.5px; color: var(--fl-faint); }
+
+.featlab-field { display: flex; flex-direction: column; gap: 4px; margin-bottom: 9px; min-width: 0; }
+.featlab-field > span { font-size: 10px; color: var(--fl-dim); letter-spacing: .2px; }
+.featlab-field input,
+.featlab-field select,
+.featlab-field textarea {
   width: 100%;
-  border: 1px solid var(--fl-line);
+  border: 1px solid var(--fl-line-2);
   border-radius: 6px;
   background: #fff;
   color: var(--fl-ink);
   font-size: 11.5px;
-  padding: 0 7px;
-  height: 27px;
+  padding: 0 8px;
+  height: 29px;
   outline: none;
   font-family: inherit;
+  transition: border-color .12s, box-shadow .12s;
 }
-.featlab-field textarea { height: auto; padding: 6px 7px; line-height: 1.55; resize: vertical; min-height: 56px; }
-.featlab-field input:focus, .featlab-field select:focus, .featlab-field textarea:focus {
+.featlab-field select {
+  appearance: none;
+  -webkit-appearance: none;
+  padding-right: 26px;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%237c8798' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 9px center;
+}
+.featlab-field input[type="color"] { width: 58px; padding: 2px 3px; cursor: pointer; }
+.featlab-field textarea { height: auto; padding: 7px 8px; line-height: 1.6; resize: vertical; min-height: 58px; }
+.featlab-field input:focus,
+.featlab-field select:focus,
+.featlab-field textarea:focus {
   border-color: var(--fl-accent);
-  box-shadow: 0 0 0 2px rgba(74, 125, 211, .12);
+  box-shadow: 0 0 0 3px rgba(61, 111, 214, .12);
 }
 
-.featlab-row2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.featlab-row2 { display: grid; grid-template-columns: 1fr 1fr; gap: 9px; }
 .featlab-row2 .featlab-field { margin-bottom: 4px; }
-.featlab-grid3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 7px; }
+.featlab-grid3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 8px; }
 .featlab-grid3 .featlab-field { margin-bottom: 4px; }
-.featlab-grid3 input { padding: 0 5px; }
 
-.featlab-check { display: flex; align-items: center; gap: 6px; margin: 5px 0 2px; font-size: 10.5px; color: #4a566b; cursor: pointer; }
+.featlab-check {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 29px;
+  margin: 4px 0 2px;
+  font-size: 10.5px;
+  color: #4a566b;
+  cursor: pointer;
+}
 .featlab-check input { accent-color: var(--fl-accent); width: 13px; height: 13px; }
 
-.featlab-actions { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 8px; }
+.featlab-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
 
 .featlab-preview {
   position: relative;
-  margin-top: 8px;
+  margin-top: 9px;
   padding: 8px;
   border-radius: 8px;
-  background: #10141b;
+  background: #0f1319;
   display: flex;
   justify-content: center;
-  min-height: 96px;
+  min-height: 100px;
 }
 .featlab-preview canvas { display: block; max-width: 100%; height: auto; border-radius: 4px; }
-.featlab-preview span {
+.featlab-preview > span {
   position: absolute;
   left: 50%;
   top: 50%;
@@ -543,91 +732,42 @@
 
 .featlab-ann {
   width: 100%;
-  border: 1px solid var(--fl-line);
+  border: 1px solid var(--fl-line-2);
   border-radius: 7px;
-  padding: 7px 8px;
+  padding: 8px;
   font-size: 11.5px;
-  line-height: 1.6;
+  line-height: 1.65;
   color: var(--fl-ink);
   background: #fff;
   resize: vertical;
-  min-height: 74px;
+  min-height: 76px;
   font-family: inherit;
   outline: none;
+  transition: border-color .12s, box-shadow .12s;
 }
-.featlab-ann:focus { border-color: var(--fl-accent); box-shadow: 0 0 0 2px rgba(74, 125, 211, .12); }
+.featlab-ann:focus { border-color: var(--fl-accent); box-shadow: 0 0 0 3px rgba(61, 111, 214, .12); }
 
-.featlab-log { display: flex; flex-direction: column; gap: 3px; max-height: 124px; overflow: auto; }
-.featlab-log-row { display: flex; gap: 6px; font-size: 10.5px; line-height: 1.45; color: #566178; }
+.featlab-log { display: flex; flex-direction: column; gap: 3px; max-height: 108px; overflow: auto; }
+.featlab-log-row { display: flex; gap: 6px; font-size: 10.5px; line-height: 1.5; color: #566178; }
 .featlab-log-row i { flex: none; font-style: normal; color: #9aa5b7; font-variant-numeric: tabular-nums; }
 .featlab-log-row span { word-break: break-word; }
-.featlab-log-row.ok span { color: #2f7d55; }
-.featlab-log-row.warn span { color: #a5761c; }
+.featlab-log-row.ok span { color: var(--fl-ok); }
+.featlab-log-row.warn span { color: var(--fl-warn); }
 .featlab-log-row.err span { color: var(--fl-danger); }
 
-/* ---------- 底栏 ---------- */
-
-.featlab-foot {
-  flex: none;
-  height: 27px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 0 12px;
-  border-top: 1px solid var(--fl-line);
-  background: #fafbfd;
-  font-size: 10.5px;
-  color: var(--fl-dim);
-}
-.featlab-status { color: #39445a; font-weight: 500; }
-.featlab-tip { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-
-/* ---------- 右栏分页 ---------- */
-
-.featlab-tabs {
-  flex: none;
-  display: flex;
-  gap: 2px;
-  padding: 6px 8px 0;
-  border-bottom: 1px solid var(--fl-line);
-  background: #f4f7fb;
-}
-
-.featlab-tab {
-  flex: 1;
-  border: 0;
-  border-radius: 7px 7px 0 0;
-  background: transparent;
-  color: #5c6a80;
-  height: 27px;
-  font-size: 11.5px;
-  cursor: pointer;
-  position: relative;
-  top: 1px;
-}
-.featlab-tab:hover { background: rgba(255, 255, 255, .7); color: #3c475c; }
-.featlab-tab.on {
-  background: #fbfcfe;
-  color: var(--fl-accent);
-  font-weight: 600;
-  box-shadow: inset 0 -1px 0 #fbfcfe, 0 -1px 0 var(--fl-line), 1px 0 0 var(--fl-line), -1px 0 0 var(--fl-line);
-}
-
-.featlab-tabwrap { flex: 1; min-height: 0; overflow: auto; }
-.featlab-tabpage { display: none; }
-.featlab-tabpage.on { display: block; }
+.featlab-logsec { flex: none; border-top: 1px solid var(--fl-line); border-bottom: 0; background: var(--fl-panel); }
 
 .featlab-note {
-  margin: 0;
+  margin: 0 0 8px;
   font-size: 10.5px;
   line-height: 1.7;
   color: #5f6c82;
-  padding: 7px 9px;
+  padding: 8px 10px;
   border-radius: 7px;
   background: var(--fl-accent-soft);
   border: 1px solid #dce8fa;
 }
+.featlab-note:last-child { margin-bottom: 0; }
 
 /* ---------- 边界微调 ---------- */
 
@@ -636,8 +776,8 @@
   align-items: center;
   gap: 6px;
   flex-wrap: wrap;
-  margin-top: 7px;
-  padding-top: 7px;
+  margin-top: 8px;
+  padding-top: 8px;
   border-top: 1px dashed #e4e9f1;
 }
 
@@ -645,7 +785,7 @@
 
 .featlab-stepgrp {
   display: inline-flex;
-  border: 1px solid var(--fl-line);
+  border: 1px solid var(--fl-line-2);
   border-radius: 6px;
   overflow: hidden;
   background: #fff;
@@ -654,8 +794,8 @@
   border: 0;
   background: transparent;
   color: #5d6b82;
-  height: 21px;
-  padding: 0 6px;
+  height: 22px;
+  padding: 0 7px;
   font-size: 10px;
   cursor: pointer;
   font-variant-numeric: tabular-nums;
@@ -669,9 +809,9 @@
 .featlab-edgegrp { display: inline-flex; align-items: center; gap: 1px; }
 .featlab-edgegrp b { font-size: 9px; font-weight: 500; color: var(--fl-dim); margin-right: 1px; }
 .featlab-edgegrp button {
-  width: 17px;
-  height: 19px;
-  border: 1px solid var(--fl-line);
+  width: 18px;
+  height: 20px;
+  border: 1px solid var(--fl-line-2);
   border-radius: 4px;
   background: #fff;
   color: #4a566b;
@@ -690,19 +830,20 @@
   flex-wrap: wrap;
   align-items: center;
   gap: 4px;
-  margin: 0 0 7px;
+  margin: 0 0 9px;
 }
 .featlab-chips-lbl { font-size: 10px; color: var(--fl-dim); margin-right: 2px; }
 
 .featlab-chip {
   height: 22px;
   padding: 0 8px;
-  border: 1px solid var(--fl-line);
+  border: 1px solid var(--fl-line-2);
   border-radius: 11px;
   background: #fff;
   color: #4a566b;
   font-size: 10.5px;
   cursor: pointer;
+  transition: background .12s, border-color .12s, color .12s;
 }
 .featlab-chip:hover { border-color: #c6d2e4; background: #f4f7fb; }
 .featlab-chip.on {
@@ -717,15 +858,15 @@
   gap: 2px;
   padding: 2px;
   border-radius: 7px;
-  background: #e9eef6;
-  margin-bottom: 7px;
+  background: #eef1f6;
+  margin-bottom: 8px;
 }
 .featlab-seg-btn {
   border: 0;
   background: transparent;
   color: #49556a;
-  height: 21px;
-  padding: 0 9px;
+  height: 22px;
+  padding: 0 10px;
   border-radius: 5px;
   font-size: 10.5px;
   cursor: pointer;
@@ -735,10 +876,73 @@
   background: #fff;
   color: var(--fl-accent);
   font-weight: 600;
-  box-shadow: 0 1px 2px rgba(28, 43, 72, .14);
+  box-shadow: var(--fl-shadow-1);
 }
 
-.featlab-logsec { flex: none; border-top: 1px solid var(--fl-line); border-bottom: 0; background: #fbfcfe; }
+/* ---------- 底栏 ---------- */
+
+.featlab-foot {
+  flex: none;
+  min-height: 30px;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 0 12px;
+  border-top: 1px solid var(--fl-line);
+  background: var(--fl-surface);
+  font-size: 10.5px;
+  color: var(--fl-dim);
+}
+.featlab-status {
+  color: #36415a;
+  font-weight: 500;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.featlab-save {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 10px;
+  color: var(--fl-faint);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.featlab-save::before {
+  content: '';
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: #a8c6b2;
+}
+.featlab-save.err { color: var(--fl-danger); }
+.featlab-save.err::before { background: var(--fl-danger); }
+
+.featlab-tip {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  color: var(--fl-faint);
+}
+.featlab-tip kbd {
+  font-family: inherit;
+  font-size: 9.5px;
+  line-height: 1;
+  padding: 3px 5px;
+  border: 1px solid var(--fl-line-2);
+  border-bottom-width: 2px;
+  border-radius: 4px;
+  background: #fff;
+  color: #5a6679;
+}
+.featlab-tip i { font-style: normal; color: #c2cad6; }
 
 /* ---------- 右键菜单 ---------- */
 
@@ -747,13 +951,13 @@
   z-index: 60;
   left: 0;
   top: 0;
-  min-width: 178px;
-  max-width: 268px;
+  min-width: 182px;
+  max-width: 272px;
   padding: 4px;
   border-radius: 9px;
   background: #fff;
   border: 1px solid #dbe2ec;
-  box-shadow: 0 12px 32px rgba(20, 32, 54, .2), 0 2px 6px rgba(20, 32, 54, .08);
+  box-shadow: var(--fl-shadow-2), var(--fl-shadow-1);
   display: flex;
   flex-direction: column;
   gap: 1px;
@@ -784,21 +988,49 @@
 
 .featlab-ctx-sep { height: 1px; margin: 3px 5px; background: #eef1f6; }
 
+/* ---------- 滚动条（只作用于本 App） ---------- */
+
+.featlab-shell ::-webkit-scrollbar { width: 10px; height: 10px; }
+.featlab-shell ::-webkit-scrollbar-track { background: transparent; }
+.featlab-shell ::-webkit-scrollbar-thumb {
+  background: #ccd3df;
+  border: 3px solid transparent;
+  background-clip: content-box;
+  border-radius: 8px;
+}
+.featlab-shell ::-webkit-scrollbar-thumb:hover {
+  background: #b3bdcc;
+  border: 3px solid transparent;
+  background-clip: content-box;
+}
+
 /* ---------- 响应式（带前缀，放在末尾） ---------- */
 
-@media (max-width: 1240px) {
-  .os-win.featlab .featlab-rail { width: 204px; }
-  .os-win.featlab .featlab-panel { width: 304px; }
+@media (max-width: 1280px) {
+  .os-win.featlab .featlab-rail { width: 218px; }
+  .os-win.featlab .featlab-panel { width: 318px; }
   .os-win.featlab .featlab-brand-t i { display: none; }
+  .os-win.featlab .featlab-tip { display: none; }
 }
 
-@media (max-width: 1040px) {
-  .os-win.featlab .featlab-rail { display: none; }
+@media (max-width: 1100px) {
+  .os-win.featlab .featlab-rail { width: 206px; }
+  .os-win.featlab .featlab-panel { width: 300px; }
+  .os-win.featlab .featlab-hint { display: none; }
+}
+
+@media (max-width: 980px) {
+  .os-win.featlab .featlab-rail { width: 196px; }
   .os-win.featlab .featlab-panel { width: 286px; }
+  .os-win.featlab .featlab-empty-card { padding: 22px 26px; }
+  .os-win.featlab .featlab-row2,
+  .os-win.featlab .featlab-grid3 { grid-template-columns: 1fr 1fr; }
 }
 
-@media (max-height: 700px) {
-  .os-win.featlab .featlab-inspect { min-height: 56px; }
-  .os-win.featlab .featlab-preview { min-height: 72px; }
-  .os-win.featlab .featlab-sec { padding-top: 8px; padding-bottom: 9px; }
+@media (max-height: 720px) {
+  .os-win.featlab .featlab-inspect { min-height: 60px; padding: 7px 9px 8px; }
+  .os-win.featlab .featlab-insp-empty { min-height: 42px; }
+  .os-win.featlab .featlab-preview { min-height: 76px; }
+  .os-win.featlab .featlab-sec { padding-top: 9px; padding-bottom: 10px; }
+  .os-win.featlab .featlab-logsec { display: none; }
 }

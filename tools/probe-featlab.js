@@ -98,6 +98,38 @@ function check(ok, name, extra) {
       return c && c.width > 100 && c.height > 100;
     }), '画布已按视口尺寸初始化');
 
+    /* 布局回归：顶栏不被挤成两行，三栏与页脚没有横向溢出 */
+    const layout = await page.evaluate(() => {
+      const q = s => document.querySelector(s);
+      const ov = el => (el ? el.scrollWidth - el.clientWidth : 0);
+      const top = q('.featlab-top');
+      return {
+        topH: top ? Math.round(top.getBoundingClientRect().height) : 0,
+        rail: ov(q('.featlab-rail')),
+        panel: ov(q('.featlab-panel')),
+        foot: ov(q('.featlab-foot'))
+      };
+    });
+    check(layout.topH > 0 && layout.topH <= 64, '顶栏保持单行紧凑', layout.topH + 'px');
+    check(layout.rail <= 1 && layout.panel <= 1 && layout.foot <= 1, '三栏与页脚无横向溢出',
+      'rail+' + layout.rail + ' / panel+' + layout.panel + ' / foot+' + layout.foot);
+
+    /* 回归：源图正文外置在资产库 / IndexedDB，草稿里只留给存根。
+     * 本 App 没把草稿注册成 blob 存活根时，任何一次工作流保存触发的 blobGC
+     * 都会把图当垃圾删掉 —— 重启后只剩名字和尺寸，画布永远停在「图像加载中…」。 */
+    const gcKept = await page.evaluate(async () => {
+      const d = JSON.parse(localStorage.getItem('hf_featlab.v1') || '{}');
+      const stub = String((d.sources && d.sources[0] && d.sources[0].img) || '');
+      if (stub.indexOf('blob:') !== 0) return { skipped: true, stub };
+      const id = stub.slice('blob:'.length);
+      await blobGC(typeof FLOWS !== 'undefined' ? FLOWS : []);
+      await blobReload();               // 清掉内存缓存，模拟重启后从存储读回
+      const val = await blobFetch(id);
+      return { skipped: false, id, alive: typeof val === 'string' && val.indexOf('data:') === 0 };
+    });
+    check(gcKept.skipped || gcKept.alive, '工作流 GC 不会误删特征提取台的源图',
+      gcKept.skipped ? '图片未外置，跳过' : gcKept.id);
+
     /* 人工链路 1：新增区域 */
     await page.click('.featlab-listfoot [data-act="add-region"]');
     await page.waitForTimeout(250);
@@ -134,6 +166,26 @@ function check(ok, name, extra) {
       const first = document.querySelector('#featlabList .featlab-row input');
       return first && first.value === '发髻';
     }), '上移把「发髻」排到左上（图集顺序跟着变）');
+
+    /* 回归：撤销 / 重做会重建源图对象，必须带回已解码的图，否则画布直接变黑 */
+    const litPixels = () => page.evaluate(() => {
+      const c = document.getElementById('featlabCanvas');
+      const g = c.getContext('2d');
+      const d = g.getImageData(0, 0, c.width, c.height).data;
+      let lit = 0;
+      for (let i = 0; i < d.length; i += 4 * 53) {
+        if (d[i] + d[i + 1] + d[i + 2] > 240) lit++;
+      }
+      return lit;
+    });
+    await page.click('[data-act="undo"]');
+    await page.waitForTimeout(300);
+    const litUndo = await litPixels();
+    check(litUndo > 0, '撤销后画布仍有图（不是黑屏）', litUndo + ' 个亮像素');
+    await page.click('[data-act="redo"]');
+    await page.waitForTimeout(300);
+    const litRedo = await litPixels();
+    check(litRedo > 0, '重做后画布仍有图（不是黑屏）', litRedo + ' 个亮像素');
 
     /* 逐格写标注：直接在区域行下面写那一句，整段标注自动重算 */
     check(await page.evaluate(() => {
@@ -272,8 +324,12 @@ function check(ok, name, extra) {
 
     await run.shot(page, '02-ctxmenu.png');
 
+    /* toBlob / 剪贴板都是异步的，别用固定等待赌它跑完（大图编码偶尔会超过 300ms） */
+    const waitClip = async (kind) => {
+      await page.waitForFunction(k => (window.__clip || []).some(c => c.kind === k), kind, { timeout: 8000 }).catch(() => {});
+    };
     await page.click('#featlabCtx .featlab-ctx-item:first-child');
-    await page.waitForTimeout(300);
+    await waitClip('image');
     const clip1 = await page.evaluate(() => window.__clip.filter(c => c.kind === 'image').pop());
     check(!!clip1 && clip1.items.some(i => i.type === 'image/png' && i.size > 1000),
       '复制区域小图：交给剪贴板的是 image/png', clip1 ? JSON.stringify(clip1.items) : '没有写入记录');
@@ -287,8 +343,9 @@ function check(ok, name, extra) {
     await page.waitForTimeout(150);
     const srcMenu = await page.evaluate(() => (document.getElementById('featlabCtx') || {}).innerText || '');
     check(srcMenu.indexOf('复制这张图') >= 0, '源图右键可复制整张图');
+    const nSrc = await page.evaluate(() => (window.__clip || []).length);
     await page.click('#featlabCtx .featlab-ctx-item:first-child');
-    await page.waitForTimeout(300);
+    await page.waitForFunction(n => (window.__clip || []).length > n, nSrc, { timeout: 8000 }).catch(() => {});
     const clip2 = await page.evaluate(() => window.__clip.filter(c => c.kind === 'image').pop());
     check(!!clip2 && clip2.items.some(i => i.type === 'image/png' && i.size > 1000), '复制整张源图写入 image/png');
 
@@ -321,8 +378,9 @@ function check(ok, name, extra) {
       const el = document.getElementById('featlabCtx');
       return !!el && !el.hidden && el.innerText.indexOf('复制九宫格图集') >= 0;
     }), '图集预览右键可复制九宫格');
+    const nAtlas = await page.evaluate(() => (window.__clip || []).length);
     await page.click('#featlabCtx .featlab-ctx-item:first-child');
-    await page.waitForTimeout(300);
+    await page.waitForFunction(n => (window.__clip || []).length > n, nAtlas, { timeout: 8000 }).catch(() => {});
     const clip3 = await page.evaluate(() => window.__clip.filter(c => c.kind === 'image').pop());
     check(!!clip3 && clip3.items.some(i => i.type === 'image/png' && i.size > 1000), '图集写入 image/png');
 
@@ -460,6 +518,53 @@ function check(ok, name, extra) {
     /* AI 按钮存在（不在探针里发真实请求） */
     check(await page.evaluate(() => ['ai-extract', 'ai-name', 'ai-verify'].every(a => !!document.querySelector('[data-act="' + a + '"]'))),
       'AI 提取 / 命名 / 复核入口都在');
+
+    /* ---- 持久化：主稿损坏时退到上一份成功备份，而不是从空白开始 ---- */
+    await page.waitForTimeout(800);
+    const draft = await page.evaluate(() => {
+      const raw = localStorage.getItem('hf_featlab.v1') || '';
+      const bak = localStorage.getItem('hf_featlab.bak') || '';
+      let n = -1;
+      try { n = (JSON.parse(bak).regions || []).length; } catch (e) { n = -1; }
+      return { raw: raw.length, bak: bak.length, bakRegions: n };
+    });
+    check(draft.raw > 0 && draft.bak > 0, '草稿同时保留主稿与上一次备份',
+      draft.raw + 'B / ' + draft.bak + 'B');
+    check(await page.evaluate(() => (document.getElementById('featlabSave').textContent || '').indexOf('已保存') >= 0),
+      '页脚显示草稿保存状态', await page.evaluate(() => document.getElementById('featlabSave').textContent));
+
+    await page.evaluate(() => localStorage.setItem('hf_featlab.v1', '{broken'));
+    await page.reload({ waitUntil: 'load' });
+    await page.waitForFunction(() => typeof window.openDeskApp === 'function', { timeout: 8000 });
+    await page.evaluate(() => window.openDeskApp('featlab'));
+    await page.waitForTimeout(700);
+    const recovered = await page.evaluate(() => document.querySelectorAll('#featlabList .featlab-row').length);
+    check(draft.bakRegions >= 2 && recovered === draft.bakRegions,
+      '主稿损坏后按备份恢复，不从空白开始', draft.bakRegions + ' → ' + recovered);
+
+    /* 源图上限从 3 提到 9：已有 1 张时再导 9 张，只收前 8 张，总数封顶 9 */
+    const buf = fs.readFileSync(pngPath);
+    const batch = [];
+    for (let i = 1; i <= 9; i++) batch.push({ name: 'extra-' + i + '.png', mimeType: 'image/png', buffer: buf });
+    await page.setInputFiles('#featlabFile', batch);
+    await page.waitForFunction(() => document.querySelectorAll('#featlabSrcs .featlab-src').length >= 9, { timeout: 40000 }).catch(() => {});
+    const srcCount = await page.evaluate(() => document.querySelectorAll('#featlabSrcs .featlab-src').length);
+    const srcHint = await page.evaluate(() => (document.getElementById('featlabSrcHint').textContent || '').trim());
+    check(srcCount === 9 && /\/\s*9\s*张/.test(srcHint),
+      '源图上限提到 9 张并封顶', srcCount + ' 张 · ' + srcHint);
+    const railFit = await page.evaluate(() => {
+      const srcs = document.getElementById('featlabSrcs');
+      const list = document.getElementById('featlabList');
+      const add = document.querySelector('.featlab-src-add');
+      return {
+        scroll: srcs.scrollHeight > srcs.clientHeight + 1,
+        listH: Math.round(list.getBoundingClientRect().height),
+        noAdd: !add
+      };
+    });
+    check(railFit.scroll && railFit.listH >= 80 && railFit.noAdd,
+      '9 张时源图栏自己滚动，特征区域不被挤没',
+      'scroll=' + railFit.scroll + ' / list=' + railFit.listH + 'px / 满员隐藏添加按钮=' + railFit.noAdd);
 
     check(errors.length === 0, '全程无 pageerror', errors.length ? errors[0].slice(0, 160) : '');
   } catch (e) {

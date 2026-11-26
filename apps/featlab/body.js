@@ -17,34 +17,45 @@ window.FEATLAB_BODY = `
       </span>
       <div class="featlab-brand-t"><b>特征提取台</b><i>人工框选 · AI 定位复核 · 九宫格图集标注</i></div>
     </div>
+
     <div class="featlab-tools">
-      <div class="featlab-toolgrp" role="group" aria-label="画布工具">
+      <div class="featlab-cluster featlab-toolgrp" role="group" aria-label="画布工具">
         <button type="button" class="featlab-tool on" data-tool="select" title="选择 / 移动 / 缩放（V）">选择</button>
         <button type="button" class="featlab-tool" data-tool="add" title="拖拽框选新特征（R）">框选</button>
         <button type="button" class="featlab-tool" data-tool="pan" title="平移画布（H，或按住空格）">平移</button>
       </div>
-      <span class="featlab-sep"></span>
-      <button type="button" class="featlab-btn" data-act="undo" title="撤销（Ctrl+Z）">撤销</button>
-      <button type="button" class="featlab-btn" data-act="redo" title="重做（Ctrl+Y）">重做</button>
-      <span class="featlab-sep"></span>
-      <button type="button" class="featlab-btn sq" data-act="zoom-out" title="缩小">−</button>
-      <span class="featlab-zoom" id="featlabZoom">100%</span>
-      <button type="button" class="featlab-btn sq" data-act="zoom-in" title="放大">＋</button>
-      <button type="button" class="featlab-btn" data-act="fit" title="适应窗口（F）">适应</button>
-      <span class="featlab-sep"></span>
-      <button type="button" class="featlab-btn primary" data-act="import">导入图片</button>
+      <div class="featlab-cluster" role="group" aria-label="历史">
+        <button type="button" class="featlab-btn" data-act="undo" title="撤销（Ctrl+Z）">撤销</button>
+        <button type="button" class="featlab-btn" data-act="redo" title="重做（Ctrl+Y）">重做</button>
+      </div>
+      <div class="featlab-cluster featlab-zoomgrp" role="group" aria-label="缩放">
+        <button type="button" class="featlab-btn sq" data-act="zoom-out" title="缩小">−</button>
+        <span class="featlab-zoom" id="featlabZoom">100%</span>
+        <button type="button" class="featlab-btn sq" data-act="zoom-in" title="放大">＋</button>
+        <button type="button" class="featlab-btn" data-act="fit" title="适应窗口（F）">适应</button>
+      </div>
+      <button type="button" class="featlab-btn primary featlab-import" data-act="import">导入图片</button>
       <input type="file" id="featlabFile" accept="image/*" multiple hidden>
     </div>
   </header>
 
   <div class="featlab-main">
     <aside class="featlab-rail">
-      <div class="featlab-block">
-        <div class="featlab-block-h"><b>源图</b><span id="featlabSrcHint">最多 3 张</span></div>
+      <div class="featlab-block featlab-srcblock">
+        <div class="featlab-block-h">
+          <b>源图</b>
+          <span class="featlab-block-side"><i class="featlab-count" id="featlabSrcHint">0 / 9 张</i></span>
+        </div>
         <div class="featlab-srcs" id="featlabSrcs"></div>
       </div>
       <div class="featlab-block grow">
-        <div class="featlab-block-h"><b>特征区域</b><span id="featlabCount">0 / 9</span></div>
+        <div class="featlab-block-h">
+          <b>特征区域</b>
+          <span class="featlab-block-side">
+            <i class="featlab-hint">顺序即图集位置</i>
+            <em class="featlab-count" id="featlabCount">0 / 9</em>
+          </span>
+        </div>
         <div class="featlab-list" id="featlabList"></div>
         <div class="featlab-listfoot">
           <button type="button" class="featlab-btn sm" data-act="add-region">＋ 新增区域</button>
@@ -58,8 +69,15 @@ window.FEATLAB_BODY = `
         <canvas id="featlabCanvas"></canvas>
         <div class="featlab-empty" id="featlabEmpty">
           <div class="featlab-empty-card">
+            <span class="featlab-empty-ico">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="3" y="4.5" width="18" height="15" rx="2.5"/>
+                <circle cx="8.4" cy="9.6" r="1.6"/>
+                <path d="M3.6 17.2l4.8-4.4 3.2 2.9 3.4-3.5 5.4 5"/>
+              </svg>
+            </span>
             <b>把图片拖进来</b>
-            <span>支持 PNG / JPEG / WebP，最多 3 张；也可以 Ctrl+V 直接粘贴</span>
+            <span>支持 PNG / JPEG / WebP，最多 9 张；也可以 Ctrl+V 直接粘贴</span>
             <button type="button" class="featlab-btn primary" data-act="import">选择图片</button>
           </div>
         </div>
@@ -142,7 +160,7 @@ window.FEATLAB_BODY = `
 
         <div class="featlab-tabpage" data-tab="prompt">
           <section class="featlab-sec">
-            <div class="featlab-sec-h"><b>提示词表单</b><span>填空即出词</span></div>
+            <div class="featlab-sec-h"><b>基础</b><span>填空即出词</span></div>
             <div class="featlab-row2">
               <label class="featlab-field"><span>主体</span>
                 <input id="featlabPmSubject" type="text" list="featlabPmSubjectList" spellcheck="false" placeholder="人物 / 少女 / 手办">
@@ -179,6 +197,10 @@ window.FEATLAB_BODY = `
                 </datalist>
               </label>
             </div>
+          </section>
+
+          <section class="featlab-sec">
+            <div class="featlab-sec-h"><b>质感与光线</b><span>可留空</span></div>
             <div class="featlab-row2">
               <label class="featlab-field"><span>材质 / 媒介</span>
                 <input id="featlabPmMaterial" type="text" list="featlabPmMaterialList" spellcheck="false" placeholder="树脂 / 布料">
@@ -211,6 +233,10 @@ window.FEATLAB_BODY = `
                 </datalist>
               </label>
             </div>
+          </section>
+
+          <section class="featlab-sec">
+            <div class="featlab-sec-h"><b>细节与质量</b><span>特征 / 补充</span></div>
             <label class="featlab-field"><span>细节（特征）</span>
               <textarea id="featlabPmDetails" rows="2" spellcheck="false" placeholder="发髻、衣领、腰带…（点「填入特征」自动取当前区域名）"></textarea>
             </label>
@@ -269,7 +295,11 @@ window.FEATLAB_BODY = `
 
   <footer class="featlab-foot">
     <span class="featlab-status" id="featlabStatus">就绪</span>
-    <span class="featlab-tip">V 选择 · R 框选 · 方向键微调 · Alt+方向键调边 · 右键复制 · Ctrl+Z 撤销</span>
+    <span class="featlab-save" id="featlabSave">草稿自动保存</span>
+    <span class="featlab-tip">
+      <kbd>V</kbd> 选择 <kbd>R</kbd> 框选 <kbd>H</kbd> 平移
+      <i>·</i> 方向键微调 <i>·</i> <kbd>Alt</kbd>+方向键调边 <i>·</i> 右键复制 <i>·</i> <kbd>Ctrl</kbd>+<kbd>Z</kbd> 撤销
+    </span>
   </footer>
 
   <div class="featlab-ctx" id="featlabCtx" hidden role="menu"></div>
