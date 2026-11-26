@@ -106,7 +106,13 @@ const TARGET = pathToFileURL(path.join(__dirname, '..', 'index.html')).href + '?
     return { flow: f, check: validateFlow(f) };
   });
 
-  fs.writeFileSync(OUT, JSON.stringify({ 0: flow.flow }, null, 1), 'utf8');
+  /* 必须写成 importFlowsText 认的形状（与 exportFlows 同款载荷）。
+   * 原来写的是 {0: flow}，导入端只认数组或 {flows:[…]}，文件生成了却导不进去。 */
+  fs.writeFileSync(OUT, JSON.stringify({
+    app: 'openagi', kind: 'workflows', version: 1,
+    exportedAt: new Date().toISOString(),
+    flows: [flow.flow]
+  }, null, 1), 'utf8');
   console.log('→ ' + OUT);
   console.log('节点 ' + flow.flow.nodes.length + ' / 连线 ' + flow.flow.links.length);
   console.log('校验：' + (flow.check.ok ? '通过' : '失败'));
