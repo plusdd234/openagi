@@ -63,7 +63,7 @@ module.exports = {
     },
     panels: {
       title: '面板 / 菜单 / 全局小状态（页签、浮层、忙锁、状态条计时器）',
-      keys: ['rightTab', 'tbKind', 'menu', 'toolPanel', 'texOpen', 'prefs', 'uiReady', 'busy', 'statusTimer',
+      keys: ['propPage', 'tbKind', 'showProps', 'showToolbox', 'menu', 'toolPanel', 'texOpen', 'prefs', 'uiReady', 'busy', 'statusTimer',
         /* 编辑器模式（建模/绘制）+ 视口条下拉 + 面板显隐 + 浮动菜单 */
         'editor', 'paintTab', 'outlineTab', 'shelfTab', 'panels', 'pop', 'popItems', 'popAnchor', 'expFmt',
         /* 关卡面板的「移入目标」：第一次点 ☑ 才赋值（dyn） */

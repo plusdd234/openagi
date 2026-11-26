@@ -550,13 +550,90 @@
      * 所以填充天然可撤销、可持久化，也不需要重编码整张贴图。
      *
      * 三条必须守住的约束：
-     *   ① 只填选中的岛：路径取自选中面的 UV 多边形并集，岛外一个像素都不碰；
+     *   ① 只填选中的岛：路径取自选中面的 UV 多边形并集；岛外只往空白处铺一圈
+     *      过滤留边（见 paintFillRing），不覆盖同一贴图上的其它岛；
      *   ② 只填视口里看得见的部分：单独显示（面 / 岛级）时按 paintScope 收窄，
      *      与笔刷的裁剪口径同源，否则会涂到被隐藏的面上；
      *   ③ 按材质槽分组：一张贴图一个层，跨槽的岛不会被写进错误的槽。
      * 相邻面共用一条边时若逐面 fill，抗锯齿会在岛内留下发丝缝；
      * 把所有面多边形放进同一个 Path2D 再一次 fill，得到的是真正的并集。
+     * 多边形绕向统一成正向后入路径：nonzero 规则下，镜像 / 重叠的岛若是
+     * 正反绕向混在一起会互相抵消，填出来是一块块缺角（旧模型的整岛抵消就是这么来的）。
      */
+    /* 岛填充的外扩留边。填完岛之后，把目标色沿岛边往外铺一圈（同时盖住岛内
+     * 共边处的发丝缝）。原因有两个：
+     *   - 路径填充的边界像素只有半格覆盖率，底图是浅色时就是一圈发白的边；
+     *   - 贴图缩小或斜视时，线性 / 各向异性 / mipmap 会采到岛外的旧像素，
+     *     表现为填完还残留一圈脏边、零散白点。
+     * 留边只铺在「本槽其它岛没有覆盖」的空白上（贴图集里岛与岛之间的空隙），
+     * 所以不会把相邻岛染上颜色；半径按贴图尺寸给（2048 → 8px），
+     * 正好盖住常见 mip 层级的内缩。返回本次使用的半径，供脏块扩边。 */
+    function paintFillRing(fillFaces, slot, path, bx0, by0, bx1, by1) {
+      var p = P, m = view.mesh;
+      if (!p.canvas || !p.ctx || !m) return 0;
+      var bleed = Math.max(2, Math.round(p.canvas.width / 256));
+      var x0 = Math.max(0, Math.floor(bx0) - bleed);
+      var y0 = Math.max(0, Math.floor(by0) - bleed);
+      var x1 = Math.min(p.canvas.width, Math.ceil(bx1) + bleed + 1);
+      var y1 = Math.min(p.canvas.height, Math.ceil(by1) + bleed + 1);
+      var w = x1 - x0, h = y1 - y0;
+      if (!(w > 0 && h > 0)) return 0;
+      var tmp = document.createElement('canvas');
+      tmp.width = w; tmp.height = h;
+      var g = tmp.getContext('2d');
+      g.translate(-x0, -y0);
+      g.strokeStyle = p.color;
+      g.lineWidth = bleed * 2;
+      g.lineJoin = 'round';
+      g.lineCap = 'round';
+      g.stroke(path);
+      /* 挖掉同一材质槽里其它岛的像素：留边只填空白，不给别人上色 */
+      var others = new Path2D(), has = false;
+      var off = m.faceOffsets, uvs = m.uvs, W = p.canvas.width, H = p.canvas.height;
+      var skip = Object.create(null);
+      for (var i = 0; i < fillFaces.length; i++) skip[fillFaces[i]] = 1;
+      for (var f = 0; f < m.faceIds.length; f++) {
+        if (skip[f] || (m.faceSlots[f] | 0) !== slot) continue;
+        var s = off[f], e = off[f + 1];
+        if (e - s < 3) continue;
+        var fu0 = 9, fu1 = -9, fv0 = 9, fv1 = -9, bad = false, k;
+        for (k = s; k < e; k++) {
+          var uu = uvs[k * 2], vv = uvs[k * 2 + 1];
+          /* 超出 0–1 的面与岛填充本身一样不参与（映射不在当前贴图上） */
+          if (uu < -0.01 || uu > 1.01 || vv < -0.01 || vv > 1.01) { bad = true; break; }
+          if (uu < fu0) fu0 = uu;
+          if (uu > fu1) fu1 = uu;
+          if (vv < fv0) fv0 = vv;
+          if (vv > fv1) fv1 = vv;
+        }
+        if (bad) continue;
+        /* 整份网格几万个面，逐面加路径太慢：包围盒和留边框不相交的直接跳过 */
+        if (fu1 * W < x0 || fu0 * W > x1 || (1 - fv1) * H > y1 || (1 - fv0) * H < y0) continue;
+        for (k = s; k < e; k++) {
+          var px2 = uvs[k * 2] * W, py2 = (1 - uvs[k * 2 + 1]) * H;
+          if (k === s) others.moveTo(px2, py2);
+          else others.lineTo(px2, py2);
+        }
+        others.closePath();
+        has = true;
+      }
+      if (has) {
+        g.globalCompositeOperation = 'destination-out';
+        g.fill(others);
+        g.globalCompositeOperation = 'source-over';
+      }
+      var ctxs = [p.ctx];
+      if (p.inkCtx) ctxs.push(p.inkCtx);
+      for (var q = 0; q < ctxs.length; q++) {
+        var c2 = ctxs[q];
+        c2.save();
+        c2.globalCompositeOperation = 'source-over';
+        c2.drawImage(tmp, x0, y0);
+        c2.restore();
+      }
+      return bleed;
+    }
+
     function fillIslands() {
       var p = P, m = view.mesh, doc = view.doc;
       if (!doc || !m) { setStatus('岛填充：先打开一个模型', true); return 0; }
@@ -626,18 +703,22 @@
         var bx0 = Infinity, by0 = Infinity, bx1 = -Infinity, by1 = -Infinity;
         for (q = 0; q < polys.length; q++) {
           var poly = polys[q];
-          if (!poly.length) continue;
-          path.moveTo(poly[0][0], poly[0][1]);
-          if (poly[0][0] < bx0) bx0 = poly[0][0];
-          if (poly[0][0] > bx1) bx1 = poly[0][0];
-          if (poly[0][1] < by0) by0 = poly[0][1];
-          if (poly[0][1] > by1) by1 = poly[0][1];
-          for (j = 1; j < poly.length; j++) {
-            path.lineTo(poly[j][0], poly[j][1]);
-            if (poly[j][0] < bx0) bx0 = poly[j][0];
-            if (poly[j][0] > bx1) bx1 = poly[j][0];
-            if (poly[j][1] < by0) by0 = poly[j][1];
-            if (poly[j][1] > by1) by1 = poly[j][1];
+          if (poly.length < 3) continue;
+          /* 统一绕向（见函数头 ①）：有向面积为负就反向走一遍 */
+          var area2 = 0;
+          for (j = 0; j < poly.length; j++) {
+            var pa = poly[j], pb = poly[(j + 1) % poly.length];
+            area2 += pa[0] * pb[1] - pb[0] * pa[1];
+          }
+          var rev = area2 < 0, np = poly.length;
+          for (j = 0; j < np; j++) {
+            var pv = poly[rev ? np - 1 - j : j];
+            if (j === 0) path.moveTo(pv[0], pv[1]);
+            else path.lineTo(pv[0], pv[1]);
+            if (pv[0] < bx0) bx0 = pv[0];
+            if (pv[0] > bx1) bx1 = pv[0];
+            if (pv[1] < by0) by0 = pv[1];
+            if (pv[1] > by1) by1 = pv[1];
           }
           path.closePath();
         }
@@ -654,9 +735,13 @@
           c2.fill(path);
           c2.restore();
         }
+        /* 岛边留边：抗锯齿边只有半格色、斜视 / 缩小时还会采到岛外旧像素，
+         * 不铺这一圈，填完就会剩一圈发白的边和零星脏点。 */
+        var bleed = paintFillRing(bySlot[slots[k]], slotId, path, bx0, by0, bx1, by1);
         p.inkDirty = true;
         p.inkErase = false; p.inkBlur = false; p.inkSmudge = false;
-        paintMarkDirty(bx0, by0, bx1 - bx0 + 1, by1 - by0 + 1);
+        paintMarkDirty(bx0 - bleed, by0 - bleed,
+          bx1 - bx0 + 1 + bleed * 2, by1 - by0 + 1 + bleed * 2);
         if (paintCommit('填充')) filled++;
       }
       if (!filled) {

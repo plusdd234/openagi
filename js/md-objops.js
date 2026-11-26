@@ -68,6 +68,8 @@
           last = SeedModel.Scene.addMeshNode(doc, {
             name: src.name + ' 副本' + (count > 1 ? ' ' + i : ''),
             mesh: SeedModel.Mesh.clone(mesh),
+            /* 副本继承原件的 faceSlots：不分配独占槽就会「改副本 = 改原件」 */
+            isolate: true,
             transform: {
               position: [t.position[0] + step.x * i, t.position[1] + step.y * i, t.position[2] + step.z * i],
               rotation: t.rotation.slice(),
@@ -185,6 +187,11 @@
         for (var j = 0; j < list.length; j++) {
           if (list[j].id !== target.id) SeedModel.Scene.removeNode(doc, list[j].id);
         }
+        /* 合并体继承了两边的槽；被合并的对象已删，槽的归属要落到 target 上。
+         * write:false —— 紧接着 setMesh 会序列化，少编码一次。 */
+        SeedModel.Scene.disjointSlots(doc, target, SeedModel.Scene.usedSlotsOfMesh(merged), {
+          mesh: merged, write: false
+        });
         SeedModel.Scene.setMesh(doc, merged, target);
         SeedModel.Scene.setActiveNode(doc, target.id);
         return true;
@@ -216,6 +223,8 @@
           added.push(SeedModel.Scene.addMeshNode(doc, {
             name: node.name + ' 分离 ' + (i + 1),
             mesh: parts[i],
+            /* 分离体沿用原网格的 faceSlots：和留在原对象上的部分一起撞槽 */
+            isolate: true,
             transform: {
               position: t.position.slice(),
               rotation: t.rotation.slice(),
@@ -290,6 +299,8 @@
         added = SeedModel.Scene.addMeshNode(doc, {
           name: node.name + ' 拆分',
           mesh: res.part,
+          /* 拆出去的岛可能和保留部分用同一个槽，必须独占 */
+          isolate: true,
           transform: {
             position: t.position.slice(),
             rotation: t.rotation.slice(),
@@ -337,6 +348,10 @@
         return false;
       }
       var ok = docEdit('布尔差集', function () {
+        /* 布尔结果重新组面，faceSlots 只会落在 0 槽；若 0 已被别的对象占用就分新槽 */
+        SeedModel.Scene.disjointSlots(doc, A, SeedModel.Scene.usedSlotsOfMesh(result), {
+          mesh: result, write: false
+        });
         SeedModel.Scene.setMesh(doc, result, A);
         SeedModel.Scene.removeNode(doc, B.id);
         SeedModel.Scene.setActiveNode(doc, A.id);

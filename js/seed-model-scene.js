@@ -213,6 +213,201 @@
     return SLOTS.remap(mesh, offset, bumpMesh);
   }
 
+  /* ---------------- 对象独占槽（纹理归属根治） ----------------
+   * 不变式：同一个槽下标只属于一个 meshRef（多个节点共享同一 meshRef = 实例，允许共享）。
+   * 组件 / 复制体 / 分离体都带着源网格的 faceSlots 进来；不重新分配就会和文档里
+   * 已有对象撞槽 → 给头模加一层 AI 纹理，别的对象的脸也跟着变。
+   * 这里的分配只动「下标」，材质配置仍按 slotIds 存（见 docs/提案-纹理归属-对象槽隔离.md）。 */
+
+  /* 追加一个新槽（只写材质库，不改任何对象的归属）；返回新下标。
+   * 新下标必须大于「材质库长度」和「所有对象当前用到的最大下标」——
+   * 老文档可能 meshSlots 指向了 slotNames 之外的槽，直接按长度追加会拿到同一个下标，
+   * 迁移看起来成功、其实还是共用（再跑一遍继续加槽）。 */
+  function appendSlot(doc, src) {
+    var names = slotNamesOf(doc);
+    var ids = slotIdsOf(doc);
+    var colors = slotArray(doc, 'slotColors');
+    var maps = slotArray(doc, 'slotMaps');
+    var floor = names.length;
+    Object.keys((doc && doc.meshSlots) || {}).forEach(function (id) {
+      (doc.meshSlots[id] || []).forEach(function (s) {
+        var n = Math.round(Number(s));
+        if (n >= 0 && n + 1 > floor) floor = n + 1;
+      });
+    });
+    while (names.length < floor) {
+      names.push('插槽 ' + (names.length + 1));
+      colors.push('#c9ccd4');
+      maps.push('');
+      ids.push(freshSlotIds(ids, 1)[0]);
+    }
+    var index = names.length;
+    var color = String((src && src.color) || '');
+    names.push(str(src && src.name, '插槽 ' + (index + 1)).slice(0, 60));
+    colors.push(/^#([0-9a-f]{3}|[0-9a-f]{6})$/i.test(color) ? color : '#c9ccd4');
+    maps.push(str(src && src.map, ''));
+    ids.push(freshSlotIds(ids, 1)[0]);
+    return index;
+  }
+
+  /* 槽 → 除 exceptId 之外还在用它的 meshRef 列表。 */
+  function ownersBySlot(doc, exceptId) {
+    var out = Object.create(null);
+    Object.keys((doc && doc.meshSlots) || {}).forEach(function (id) {
+      if (exceptId && id === exceptId) return;
+      (doc.meshSlots[id] || []).forEach(function (s) {
+        (out[s] = out[s] || []).push(id);
+      });
+    });
+    return out;
+  }
+
+  /* 把源槽的纹理层配置（MIX，localStorage 按 slotId 存）复制到新槽。
+   * 迁移后视觉不变；之后用户在哪一边删层都不会影响另一边。 */
+  function copySlotMix(doc, from, to) {
+    var mix = global.MIX;
+    if (!mix || typeof mix.copySlot !== 'function') return false;
+    try { return mix.copySlot(doc, from, to); } catch (e) { return false; }
+  }
+
+  /* 核心：把 mesh 用到的、已被别的 meshRef 占用的槽，换成本网格独有的新槽。
+   * 复制 name / color / map 与 MIX 配置，并就地重映射 mesh.faceSlots。
+   * 返回 { 旧下标: 新下标 }（独占的槽映射到自身）。 */
+  function isolateMeshSlots(doc, mesh, meshId, slots) {
+    var map = Object.create(null);
+    var used = uniqSlots(slots && slots.length ? slots : (mesh ? usedSlotsOfMesh(mesh) : []));
+    if (!doc || !used.length) return map;
+    var owners = ownersBySlot(doc, meshId);
+    var names = slotNamesOf(doc);
+    var colors = slotArray(doc, 'slotColors');
+    var maps = slotArray(doc, 'slotMaps');
+    used.forEach(function (old) {
+      if (!owners[old] || !owners[old].length) { map[old] = old; return; }
+      var idx = appendSlot(doc, { name: names[old], color: colors[old], map: maps[old] });
+      map[old] = idx;
+      copySlotMix(doc, old, idx);
+    });
+    if (mesh && Array.isArray(mesh.faceSlots)) {
+      var changed = false;
+      for (var i = 0; i < mesh.faceSlots.length; i++) {
+        var s = mesh.faceSlots[i] || 0;
+        var to = map[s];
+        if (to != null && to !== s) { mesh.faceSlots[i] = to; changed = true; }
+      }
+      if (changed) bumpMesh(mesh);
+    }
+    return map;
+  }
+
+  /* 新建 n 个槽并记到这个节点名下（返回新下标数组）。
+   * 用于「必须凭空多出一批材质」的场景；已有 mesh 的撞槽迁移用 disjointSlots。 */
+  function allocSlots(doc, node, n, names) {
+    var out = [];
+    n = Math.max(0, Math.round(Number(n) || 0));
+    for (var i = 0; i < n; i++) out.push(appendSlot(doc, { name: names && names[i] }));
+    if (node && out.length) setMeshSlots(doc, node, meshSlotsOf(doc, node).concat(out));
+    return out;
+  }
+
+  /* 把节点当前用到的槽改成它独占：被别的对象占用的才迁，空槽 / 自有槽保持不动。
+   * opts.mesh：调用方手里已有的网格对象（避免重复解码）；opts.write=false 时
+   * 不写回 doc.meshes（调用方紧接着 setMesh 会写，少一次序列化）。 */
+  function disjointSlots(doc, node, slots, opts) {
+    opts = opts || {};
+    var out = { map: Object.create(null), indices: [] };
+    if (!doc || !node) return out;
+    var meshId = node.meshRef || MESH_REF;
+    var mesh = opts.mesh || null;
+    if (!mesh) {
+      try { mesh = getMesh(doc, node); } catch (e) { mesh = null; }
+    }
+    var used = uniqSlots(slots && slots.length ? slots : (mesh ? usedSlotsOfMesh(mesh) : meshSlotsOf(doc, node)));
+    out.map = isolateMeshSlots(doc, mesh, meshId, used);
+    if (mesh && opts.write !== false && isObj(doc.meshes)) doc.meshes[meshId] = M.Mesh.toJSON(mesh);
+    var mapped = uniqSlots(used.map(function (s) {
+      return out.map[s] != null ? out.map[s] : s;
+    }));
+    var keep = meshSlotsOf(doc, node).filter(function (s) { return used.indexOf(s) < 0; });
+    setMeshSlots(doc, node, keep.concat(mapped));
+    out.indices = mapped;
+    syncSlotNamesToNodes(doc);
+    return out;
+  }
+
+  /* 把一个 meshRef 上的某个槽整片改指另一个（迁移用；不做归属判断）。 */
+  function retargetMeshSlot(doc, meshId, from, to) {
+    var c = cacheOf(doc);
+    var mesh = c[meshId];
+    if (!mesh && isObj(doc.meshes) && isObj(doc.meshes[meshId])) {
+      try { mesh = M.Mesh.fromJSON(doc.meshes[meshId]); c[meshId] = mesh; } catch (e) { mesh = null; }
+    }
+    if (!mesh || !Array.isArray(mesh.faceSlots)) return false;
+    var changed = false;
+    for (var i = 0; i < mesh.faceSlots.length; i++) {
+      if ((mesh.faceSlots[i] || 0) === from) { mesh.faceSlots[i] = to; changed = true; }
+    }
+    if (changed) {
+      bumpMesh(mesh);
+      if (isObj(doc.meshes)) doc.meshes[meshId] = M.Mesh.toJSON(mesh);
+    }
+    return changed;
+  }
+
+  /* meshRef → 归属键：同一导入资产（slotGroup 相同）算一个 owner；
+   * 没有资产组时 meshRef 自己就是 owner（= 一对象一槽）。 */
+  function ownerKeyOf(doc, meshId) {
+    var nodes = (doc && doc.nodes) || [];
+    for (var i = 0; i < nodes.length; i++) {
+      var n = nodes[i];
+      if (n && n.type === 'mesh' && (n.meshRef || MESH_REF) === meshId) {
+        return n.slotGroup ? ('g:' + n.slotGroup) : ('m:' + meshId);
+      }
+    }
+    return 'm:' + meshId;
+  }
+
+  /* 老文档迁移：同一槽被多个 owner 引用时，第一个（按节点顺序）保留原下标，
+   * 其余各自分到新槽（name/color/map 与 MIX 配置一起复制，视觉不变）。
+   * 同一导入资产的多个对象共用一个 slotGroup，属于有意共享，不拆。
+   * 幂等：迁移后再跑不会新增任何槽。返回实际迁走的槽数。 */
+  function splitSharedSlots(doc) {
+    if (!doc || !isObj(doc.meshSlots)) return 0;
+    var order = [];
+    var refs = Object.create(null);
+    (doc.nodes || []).forEach(function (n) {
+      if (!n || n.type !== 'mesh') return;
+      var id = n.meshRef || MESH_REF;
+      refs[id] = 1;
+      if (order.indexOf(id) < 0) order.push(id);
+    });
+    Object.keys(doc.meshSlots).sort().forEach(function (id) {
+      if (refs[id] && order.indexOf(id) < 0) order.push(id);
+    });
+    var seen = Object.create(null);
+    var moved = 0;
+    order.forEach(function (id) {
+      if (!Array.isArray(doc.meshSlots[id])) return;
+      var key = ownerKeyOf(doc, id);
+      var own = uniqSlots(doc.meshSlots[id]);
+      var next = [];
+      own.forEach(function (slot) {
+        if (!seen[slot]) { seen[slot] = key; next.push(slot); return; }
+        if (seen[slot] === key) { next.push(slot); return; }
+        var names = slotNamesOf(doc);
+        var colors = slotArray(doc, 'slotColors');
+        var maps = slotArray(doc, 'slotMaps');
+        var idx = appendSlot(doc, { name: names[slot], color: colors[slot], map: maps[slot] });
+        copySlotMix(doc, slot, idx);
+        retargetMeshSlot(doc, id, slot, idx);
+        next.push(idx);
+        moved++;
+      });
+      doc.meshSlots[id] = uniqSlots(next);
+    });
+    if (moved) refreshNodeSlotNames(doc);
+    return moved;
+  }
+
   /* 节点级表面覆盖（可选）：{ map: dataURL, color: '#hex' }。
    * 「AI 生成材质」把它写在**节点**上：材质库是文档级的，直接写 slotMaps
    * 会串到共享同槽的其他对象（两个基础体都用槽 0，给一个贴青铜另一个也变青铜）。
@@ -238,6 +433,11 @@
       transform: transformOf(n.transform),
       visible: n.visible !== false,
       meshRef: str(n.meshRef, MESH_REF),
+      /* 资产归属组（可选）：同一个 GLB / 资产导入出来的多个对象按材质名共用一套槽
+       * （一套 UV / 一张图是资产本身的事实，不该拆成一对象一份）。
+       * 只有同一个 slotGroup 的节点允许共用槽；普通新建 / 组件 / 复制体没有这个字段，
+       * 各自独占。迁移（splitSharedSlots）按它判断「有意共享」还是「历史撞槽」。 */
+      slotGroup: n.slotGroup == null ? '' : String(n.slotGroup),
       materialSlots: Array.isArray(n.materialSlots) ? n.materialSlots.map(String) : [],
       /* D4：修改器栈只保留字段与求值接口，M1 不做 UI / 不做求值 */
       modifiers: Array.isArray(n.modifiers) ? clone(n.modifiers) : [],
@@ -590,6 +790,10 @@
         errors.push('网格 ' + id + ' 解析失败：' + ((e && e.message) || e));
       }
     });
+    /* 老文档兼容：历史上组件 / 复制体只写 meshSlots 不分配空槽，两个对象会落到
+     * 同一个槽上（头模贴图错乱的根因）。打开时把冲突槽拆成对象独占，幂等。 */
+    var split = errors.length ? 0 : splitSharedSlots(doc);
+    if (split) warnings.push('已隔离 ' + split + ' 个共享材质槽（改为对象独占）');
     var meshNode = doc.nodes.filter(function (n) { return n.type === 'mesh'; })[0];
     if (doc.nodes.length && !meshNode) errors.push('nodes 里没有 mesh 类型节点');
     return { ok: errors.length === 0, errors: errors, warnings: warnings, doc: errors.length ? null : doc };
@@ -783,6 +987,18 @@
     while (nodeById(doc, id)) { id = base + '-' + (k++); }
     var meshId = str(opts.meshId, 'mesh-' + (Object.keys(doc.meshes).length + 1));
     while (!opts.meshId && doc.meshes[meshId]) { meshId = meshId + 'x'; }
+    /* 归属先算清楚再序列化：opts.isolate 时把撞车的槽在**内存网格**上迁走，
+     * 这样只编码一次；不然先 toJSON 再改 faceSlots，doc.meshes 里会是旧下标。 */
+    var slotsIn = null;
+    if (opts.slots && Array.isArray(opts.slots)) slotsIn = uniqSlots(opts.slots);
+    else if (opts.mesh) slotsIn = usedSlotsOfMesh(opts.mesh);
+    else if (isObj(opts.meshJson)) slotsIn = usedSlotsOfMeshJson(opts.meshJson);
+    if (opts.isolate && opts.mesh && slotsIn && slotsIn.length) {
+      var moved = isolateMeshSlots(doc, opts.mesh, meshId, slotsIn);
+      slotsIn = uniqSlots(slotsIn.map(function (s) {
+        return moved[s] != null ? moved[s] : s;
+      }));
+    }
     if (opts.mesh) {
       doc.meshes[meshId] = M.Mesh.toJSON(opts.mesh);
       cacheOf(doc)[meshId] = opts.mesh;
@@ -798,8 +1014,8 @@
       visible: opts.visible
     }, doc.nodes.length);
     doc.meshSlots = isObj(doc.meshSlots) ? doc.meshSlots : Object.create(null);
-    doc.meshSlots[meshId] = opts.slots && Array.isArray(opts.slots)
-      ? uniqSlots(opts.slots)
+    doc.meshSlots[meshId] = slotsIn && slotsIn.length
+      ? slotsIn
       : usedSlotsOfMeshJson(doc.meshes[meshId]);
     node.materialSlots = slotNamesFor(doc, doc.meshSlots[meshId]);
     doc.nodes.push(node);
@@ -1140,6 +1356,11 @@
     usedSlotsOfMesh: usedSlotsOfMesh,
     adoptMaterials: adoptMaterials,
     remapSlotIndices: remapSlotIndices,
+    /* 对象独占槽：allocSlots 新建 / disjointSlots 迁移撞车槽 / splitSharedSlots 打开时补迁移 */
+    allocSlots: allocSlots,
+    disjointSlots: disjointSlots,
+    splitSharedSlots: splitSharedSlots,
+    isolateMeshSlots: isolateMeshSlots,
     syncSlotNamesToNodes: syncSlotNamesToNodes,
     meshIds: meshIds,
     meshIdOfNode: meshIdOfNode,

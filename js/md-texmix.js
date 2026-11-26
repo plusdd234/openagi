@@ -130,6 +130,8 @@
     var imgCache = Object.create(null);
     var uiReady = false;
     var curSlot = 0;
+    /* 槽切换的订阅者：UV 编辑器要跟着换底图与图层列表，但不复制这份状态 */
+    var slotListeners = [];
     var dragFrom = -1;
     var box = null;
     var listEl = null;
@@ -170,6 +172,52 @@
       } catch (e) { out = []; }
       if (!out.length) { for (var i = 0; i < n; i++) out.push(i); }
       return out;
+    }
+
+    /* 槽是否属于这个对象：对象独占槽之后，别人的槽即使还有残留配置，
+     * 也不能挂到本对象上（否则旧文档迁移漏一条就又串图）。 */
+    function ownsSlot(doc, slot, nodeId) {
+      if (!nodeId) return true;
+      try {
+        var S = global.SeedModel && global.SeedModel.Scene;
+        if (!S || !S.nodeById) return true;
+        var node = S.nodeById(doc || docOf(), String(nodeId));
+        if (!node) return true;
+        var own = S.meshSlotsOf(doc || docOf(), node) || [];
+        return own.indexOf(Number(slot)) >= 0;
+      } catch (e) { return true; }
+    }
+    function activeOwnerId(doc) {
+      try {
+        var S = global.SeedModel && global.SeedModel.Scene;
+        var n = S && S.nodeOf ? S.nodeOf(doc || docOf()) : null;
+        return n ? n.id : '';
+      } catch (e) { return ''; }
+    }
+    /* 槽的合法归属节点：导入资产里一个素材可能被多个对象共用（允许），
+     * 其余情况迁移后只有一个。写材质时只碰这些对象，避免串图。 */
+    function slotOwnerIds(doc, slot) {
+      try {
+        var S = global.SeedModel && global.SeedModel.Scene;
+        if (!S || !S.nodesOf) return [];
+        var out = [];
+        (S.nodesOf(doc) || []).forEach(function (n) {
+          var own = S.meshSlotsOf(doc, n) || [];
+          if (own.indexOf(Number(slot)) >= 0) out.push(String(n.id));
+        });
+        return out;
+      } catch (e) { return []; }
+    }
+    /* 所有「把合成图挂到材质上」的写都从这里过：默认只写这个槽的归属对象，
+     * 不传 owner/owners 的调用方（导出 / 旧探针）保持全对象写的老行为。 */
+    function applySlot(slot, tex, opts) {
+      opts = opts || {};
+      if (!Array.isArray(opts.owners) && opts.owner == null) {
+        var ids = slotOwnerIds(docOf(), slot);
+        if (ids.length) opts.owners = ids;
+        else opts.owner = activeOwnerId();
+      }
+      return applySlotTexture(slot, tex, opts);
     }
 
     function readStore() {
@@ -353,6 +401,33 @@
       writeStore(all);
       return true;
     }
+    /* 把一条槽的完整配置复制到新槽（对象独占槽迁移用）。
+     * 新槽此前没有会话状态：连 ops（编辑层栈）一起复制，下一次 ensureSlot 会灌回 TexStack，
+     * 迁移后视觉与迁移前一致；之后两边各自独立。 */
+    function copySlot(doc, from, to) {
+      if (!doc || from === to) return false;
+      var cfg = readCfg(doc, from);
+      var ops = (cfg && Array.isArray(cfg.ops)) ? cfg.ops : null;
+      if (!(cfg && (cfg.baked || (cfg.layers && cfg.layers.length) || (ops && ops.length)))) return false;
+      var k = slotKeyOf(doc, to);
+      var mem = memOf(doc);
+      var memCfg = encCfg(cfg, false, (ops && ops.length) ? ops : null);
+      if (memCfg) mem[k] = memCfg; else delete mem[k];
+      var assetKey = doc.materials && doc.materials.textureConfigKey;
+      if (assetKey) {
+        var all = readStore();
+        var m = (all[assetKey] && typeof all[assetKey] === 'object') ? all[assetKey] : {};
+        var p = encCfg(cfg, true, packOps((ops && ops.length) ? ops : null, true));
+        if (p) m[k] = p; else delete m[k];
+        if (Object.keys(m).length) all[assetKey] = m; else delete all[assetKey];
+        writeStore(all);
+      }
+      /* 目标槽的编辑层栈还没灌过：清掉 ready 标记，让 refreshSlot 从配置补水 */
+      var rdy = opsReadyOf(doc);
+      delete rdy[to];
+      return true;
+    }
+
     function snapCfg(slot) {
       /* 快照**不含 ops**：混合配置的撤销只该管图层与烘焙图，
        * 笔迹 / 投射层有它们自己的 tex 历史条目。顺带也是性能问题 ——
@@ -619,7 +694,7 @@
       rec.composeState = null;
       rec.baseImg = null;
       rec.baseUrl = '';
-      applySlotTexture(slot, null, { skipOwnSurface: true, color: '#ffffff' });
+      applySlot(slot, null, { skipOwnSurface: true, color: '#ffffff' });
     }
 
     /* 编辑层栈的合成结果。kinds 限定只回放某一类层：
@@ -829,7 +904,7 @@
           gi.drawImage(ink.canvas, bx.x * kx, bx.y * ky, bx.w * kx, bx.h * ky,
             bx.x, bx.y, bx.w, bx.h);
           rec.slotName = slotKeyOf(doc, slot);
-          applySlotTexture(slot, ensureTex(rec, cvI, bx));
+          applySlot(slot, ensureTex(rec, cvI, bx));
           return;
         }
       }
@@ -845,7 +920,7 @@
         if (bxB) {
           liveN++;
           rec.slotName = slotKeyOf(doc, slot);
-          applySlotTexture(slot, ensureTex(rec, rec.canvas, bxB));
+          applySlot(slot, ensureTex(rec, rec.canvas, bxB));
           return;
         }
       }
@@ -901,7 +976,7 @@
       /* 整图重算完成后的快照：下一帧若只有 ink 增长，就走上面的增量分支 */
       rec.composeState = composeStateOf(sz, baseImg, eff, rev);
       var tex = ensureTex(rec, cv, null);
-      applySlotTexture(slot, tex);
+      applySlot(slot, tex);
     }
 
     /* 合成用的底座：只有「投射层」（用户内容）和烘焙图（调用方另算）。
@@ -922,8 +997,8 @@
       var rev = (global.TexStack && global.TexStack.has(doc, slot)) ? global.TexStack.rev(doc, slot) : 0;
       /* 同一张工作副本 + 同一版层栈 + 没有正在画的这一笔：视口里已经是它，不拷贝也不上传 */
       if (!liveInk && rec.canvas && rec.pcRef === src && rec.pcRev === rev) {
-        if (rec.tex) applySlotTexture(slot, rec.tex);
-        else applySlotTexture(slot, ensureTex(rec, rec.canvas, null));
+        if (rec.tex) applySlot(slot, rec.tex);
+        else applySlot(slot, ensureTex(rec, rec.canvas, null));
         return;
       }
       var cv = rec.canvas;
@@ -961,7 +1036,7 @@
       rec.composeState = null;
       composeN++;
       rec.slotName = slotKeyOf(doc, slot);
-      applySlotTexture(slot, ensureTex(rec, cv, box));
+      applySlot(slot, ensureTex(rec, cv, box));
     }
 
     function composeAndApply(slot) {
@@ -979,7 +1054,7 @@
        * 再走下面的正常合成。模糊笔也一样：工作副本里已经做了局部模糊。 */
       var ptex = paintTexFor ? paintTexFor(slot) : null;
       var seedComposed = paintSeedComposed(slot);
-      if (!eff.length && ptex && ink && !seedComposed) { applySlotTexture(slot, ptex); return; }
+      if (!eff.length && ptex && ink && !seedComposed) { applySlot(slot, ptex); return; }
       /* 没有混合层时，绘画工作副本就是最终像素（底座 ⊕ 已提交层 ⊕ 这一笔）。
        * 抬笔后 ink 归 null，这里把它当成成品直接采纳 —— 回放层栈会把同一批笔迹
        * 再叠一遍（橡皮还会多擦一次），所以走 adoptPaintCanvas 而不是 composeOnto。
@@ -1098,17 +1173,19 @@
     }
 
     /* 合成纹理：材质重建时 makeMaterials 先问这里，避免「重建后混合没了」 */
-    function texFor(slot) {
+    function texFor(slot, nodeId) {
       var doc = docOf();
       if (!doc) return null;
+      if (!ownsSlot(doc, slot, nodeId)) return null;
       var rec = recOf(doc, slot);
       return (rec && rec.texValid && rec.tex) ? rec.tex : null;
     }
     /* 这一槽有没有「用户可见内容」：可见混合层 / 烘焙图 / 笔迹。
      * 视口白模与导出都按它判断 —— 没有内容就导出白底，不再回落到导入贴图。 */
-    function hasContent(slot) {
+    function hasContent(slot, nodeId) {
       var doc = docOf();
       if (!doc) return false;
+      if (!ownsSlot(doc, slot, nodeId)) return false;
       var cfg = readCfg(doc, slot);
       if (cfg.baked) return true;
       if (visibleOps(doc, slot).length) return true;
@@ -1446,21 +1523,26 @@
       });
     }
 
-    /* 烘焙：把当前合成结果固化成一张新贴图（和模型库同一语义：烘焙后清空图层，
-     * 否则下次合成会把图层再叠一遍）。 */
+    /* 烘焙 = 合并图层：把「底座 + 可见混合层」合成成一张贴图，作为列表里的
+     * 一个「合并贴图」层 —— **不是清空图层**。清空后视口只剩白底 / 旧底座，
+     * 用户看到的就是「点一下烘焙，图层全没了」。
+     * 口径：
+     *   - 底座与视口一致（烘焙图优先，其次投射层），不含导入贴图；
+     *   - 笔迹 / 模糊层（TexStack ops）不并进来：它们仍叠在贴图之上，
+     *     并进合并图会让半透明笔变深、橡皮多擦一次；
+     *   - 隐藏 / 不透明度为 0 的层不画进合并图，但原样留在列表里，不悄悄删数据
+     *     （这一轮没解码出图的层同样保留）。 */
     function bakeSlot(slot) {
       var doc = docOf();
       if (!doc) return;
       var rec = recOf(doc, slot);
       var cfg = readCfg(doc, slot);
-      if (!cfg.layers.length) {
-        setStatus('材质图层：没有可烘焙的图层（底层贴图本身不用烘焙）', true);
+      var eff = effectiveLayers(rec);
+      if (!eff.length) {
+        setStatus('材质图层：没有可合并的可见图层（隐藏层不参与合并）', true);
         return;
       }
-      var pc = paintCanvasFor ? paintCanvasFor(slot) : null;
-      var eff = effectiveLayers(rec);
-      /* 烘焙同样只从「用户内容」起底：工作副本 / 已有烘焙图 / 白底。 */
-      var baseImg = pc || (rec.baked && rec.baked.img) || null;
+      var baseImg = (rec.baked && rec.baked.img) || baseFor(slot, doc, rec) || null;
       var sz = TB.mixSize({ baseImg: baseImg, layers: eff }, MAX_SIDE);
       var cv = TB.compose({
         w: sz.w, h: sz.h, baseImg: baseImg, layers: eff,
@@ -1469,20 +1551,36 @@
         baseColor: '#ffffff'
       });
       var url = cv.toDataURL('image/png');
-      var name = (slotKeyOf(doc, slot) || '槽') + ' 烘焙';
+      var name = (slotKeyOf(doc, slot) || '槽') + ' 合并贴图';
       var before = snapCfg(slot);
-      setStatus('材质图层：正在烘焙 ' + sz.w + '×' + sz.h + '…');
+      /* 没进合并图的层原样留在列表里：隐藏 / 不透明度 0 的层，以及这一轮没解码出
+       * 图片的层（解码失败不能当成「用户删了它」，否则一次合并就把数据洗掉）。
+       * rec.layers 与 cfg.layers 一一对应（ensureSlot 按下标建）。 */
+      var keep = cfg.layers.filter(function (l, i) {
+        var rl = rec.layers && rec.layers[i];
+        if (!rl || !rl.img) return true;
+        var on = rl.visible !== false && TB.clampNum(rl.opacity, 0, 1) > 0;
+        return !on;
+      });
+      setStatus('材质图层：正在合并 ' + eff.length + ' 层 · ' + sz.w + '×' + sz.h + '…');
       return putImageAsset(url, name).then(function (id) {
         var cfg2 = readCfg(doc, slot);
-        cfg2.baked = { id: id, name: name, flipY: true, src: id ? '' : url };
-        cfg2.layers = [];
+        /* 合并结果是不透明的（底座按白底补齐）：不再带透明度 / 混合模式，
+         * 否则「合并后颜色变淡」看起来和失败没区别。 */
+        var merged = {
+          id: id, name: name, flipY: true,
+          visible: true, opacity: 1, blend: 'normal'
+        };
+        if (!id) merged.src = url;
+        cfg2.layers = [merged].concat(keep);
         writeCfg(doc, slot, cfg2);
-        rebuildSlot(slot, before, '烘焙纹理');
+        rebuildSlot(slot, before, '合并图层');
         if (uiReady) renderUi();
-        setStatus('材质图层：已烘焙为「' + name + '」' +
+        setStatus('材质图层：已合并为「' + name + '」' +
+          (keep.length ? '（保留 ' + keep.length + ' 个未合并层）' : '') +
           (id ? '（已存入资产库）' : '（本次会话内有效）'));
       }).catch(function (e) {
-        setStatus('材质图层：烘焙失败 · ' + ((e && e.message) || e), true);
+        setStatus('材质图层：合并失败 · ' + ((e && e.message) || e), true);
       });
     }
 
@@ -2445,7 +2543,10 @@
       var names = doc.materials.slotNames || [];
       var slot = slots.indexOf(curSlot) >= 0 ? curSlot : slots[0];
       if (slot == null) slot = Math.min(curSlot, n - 1);
-      curSlot = slot;
+      if (slot !== curSlot) {
+        curSlot = slot;
+        notifySlotChange(curSlot);
+      }
       var cfg = readCfg(doc, slot);
       /* 绘制层（笔迹 / 投射 / 模糊）也算「层」：用户画完必须能在列表里找到它 */
       var opList = (global.TexStack && global.TexStack.ops(doc, slot)) || [];
@@ -2474,7 +2575,10 @@
       }
       slotSel.value = String(slot);
       slotSel.onchange = function () {
-        curSlot = Number(slotSel.value) || 0;
+        var next = Number(slotSel.value) || 0;
+        if (next === curSlot) return;
+        curSlot = next;
+        notifySlotChange(curSlot);
         renderUi();
       };
       slotRow.appendChild(slotSel);
@@ -2530,7 +2634,7 @@
       acts.appendChild(mkBtn('图库', '从资产库选一张贴图（直接引用，不重复上传）', function () {
         openGallery('layer', slot);
       }));
-      acts.appendChild(mkBtn('烘焙', '把当前合成结果固化成新贴图（图层会清空）', function () {
+      acts.appendChild(mkBtn('烘焙', '把可见混合层合并成一张「合并贴图」（笔迹层保留）', function () {
         bakeSlot(slot);
       }));
       acts.appendChild(mkBtn('清空', '清空这一槽的所有混合层', function () {
@@ -2578,6 +2682,143 @@
       if (slot === curSlot) return;
       curSlot = slot;
       if (uiReady) renderUi();
+      notifySlotChange(curSlot);
+    }
+
+    function notifySlotChange(slot) {
+      for (var i = 0; i < slotListeners.length; i++) {
+        try { slotListeners[i](slot); } catch (e) { /* 订阅者互不影响 */ }
+      }
+    }
+    /* UV 编辑器用：订阅当前槽变化（材质页 / 绘画工具箱切槽时同步刷新）。
+     * 返回取消订阅函数。 */
+    function onSlotChange(fn) {
+      if (typeof fn !== 'function') return function () {};
+      if (slotListeners.indexOf(fn) < 0) slotListeners.push(fn);
+      return function () {
+        var i = slotListeners.indexOf(fn);
+        if (i >= 0) slotListeners.splice(i, 1);
+      };
+    }
+    function currentSlot() { return curSlot; }
+
+    /* 只读的层描述：顺序与材质页列表一致（笔迹在最上、底座在最后）。
+     * img 只在运行时给 UV 预览用，不落盘。 */
+    function layersOf(slot) {
+      var doc = docOf();
+      if (!doc) return [];
+      slot = Math.round(Number(slot) || 0);
+      var cfg = readCfg(doc, slot);
+      var rec = recOf(doc, slot);
+      var ops = (global.TexStack && global.TexStack.ops(doc, slot)) || [];
+      var out = [], i;
+      for (i = ops.length - 1; i >= 0; i--) {
+        if (opClassOf(ops[i]) !== 'ink') continue;
+        out.push(opRowDesc(ops[i], i, 'op'));
+      }
+      for (i = cfg.layers.length - 1; i >= 0; i--) {
+        var l = cfg.layers[i], rl = rec.layers && rec.layers[i];
+        out.push({
+          kind: 'layer', id: 'layer:' + i,
+          name: l.name || ('贴图 ' + (i + 1)),
+          visible: l.visible !== false,
+          opacity: TB.clampNum(l.opacity != null ? l.opacity : 1, 0, 1),
+          blend: l.blend || 'normal',
+          hasMask: !!(l.mask && (l.mask.id || l.mask.src)),
+          img: (rl && rl.img) || null,
+          maskImg: (rl && rl.mask && rl.mask.img) || null
+        });
+      }
+      for (i = ops.length - 1; i >= 0; i--) {
+        if (opClassOf(ops[i]) !== 'project') continue;
+        out.push(opRowDesc(ops[i], i, 'project'));
+      }
+      out.push({
+        kind: 'baked', id: 'base',
+        name: (cfg.baked && (cfg.baked.id || cfg.baked.src)) ? (cfg.baked.name || '烘焙贴图') : '白底',
+        visible: true, opacity: 1, hasMask: false,
+        img: (rec.baked && rec.baked.img) || null,
+        readOnly: true
+      });
+      return out;
+    }
+    function opRowDesc(op, idx, kind) {
+      return {
+        kind: kind, id: 'op:' + idx, name: opName(op, idx),
+        visible: op.on !== false,
+        opacity: TB.clampNum(op.op != null ? op.op : 1, 0, 1),
+        hasMask: false,
+        img: op.canvas || null
+      };
+    }
+
+    /* UV 底图的预览合成：
+     *   sel = 'all' | 'baked' | 'layer:<i>' | 'op:<i>'
+     *   opts.hidden = { <row id>: true } 只在 'all' 下生效（图层面板的「眼睛」只预览）
+     * 不做破坏性写操作，也不进历史。 */
+    function previewCanvas(slot, sel, opts) {
+      var doc = docOf();
+      if (!doc) return null;
+      slot = Math.round(Number(slot) || 0);
+      sel = sel == null ? 'all' : String(sel);
+      var hidden = (opts && opts.hidden) || null;
+      var anyHidden = false, kk;
+      if (hidden) {
+        for (kk in hidden) {
+          if (Object.prototype.hasOwnProperty.call(hidden, kk) && hidden[kk]) { anyHidden = true; break; }
+        }
+      }
+      if (sel === 'all' && !anyHidden) return composedCanvas(slot);
+      var cfg = readCfg(doc, slot);
+      var rec = recOf(doc, slot);
+      var ops = (global.TexStack && global.TexStack.ops(doc, slot)) || [];
+      var baseImg = null, layers = [], i;
+      function skipped(id) { return !!(hidden && hidden[id]); }
+      if (sel === 'baked' || sel === 'base') {
+        baseImg = (rec.baked && rec.baked.img) || null;
+      } else if (/^layer:/.test(sel)) {
+        i = Number(sel.slice(6));
+        var l = cfg.layers[i], rl = rec.layers && rec.layers[i];
+        if (l && rl && rl.img) layers.push(layerMix(l, rl));
+      } else if (/^op:/.test(sel)) {
+        i = Number(sel.slice(3));
+        var op = ops[i];
+        if (op && op.canvas) {
+          if (opClassOf(op) === 'project') baseImg = op.canvas;
+          else layers.push({ img: op.canvas, flipY: true, opacity: TB.clampNum(op.op != null ? op.op : 1, 0, 1), blend: 'normal' });
+        }
+      } else {
+        /* 合成视图 + 预览显隐：按层描述重拼一遍，不碰文档配置 */
+        var desc = layersOf(slot);
+        for (i = desc.length - 1; i >= 0; i--) {
+          var row = desc[i];
+          if (row.kind === 'baked') {
+            if (!skipped(row.id)) baseImg = row.img;
+          } else if (row.kind === 'project') {
+            if (!row.visible || skipped(row.id)) continue;
+            if (row.img) layers.push({ img: row.img, flipY: true, opacity: row.opacity, blend: 'normal' });
+          } else if (row.kind === 'op') {
+            if (!row.visible || skipped(row.id)) continue;
+            if (row.img) layers.push({ img: row.img, flipY: true, opacity: row.opacity, blend: 'normal' });
+          } else if (row.kind === 'layer') {
+            if (!row.visible || skipped(row.id) || !row.img) continue;
+            var src = cfg.layers[Number(row.id.slice(6))];
+            var rr = rec.layers && rec.layers[Number(row.id.slice(6))];
+            if (src && rr) layers.push(layerMix(src, rr));
+          }
+        }
+      }
+      if (!baseImg && !layers.length) return null;
+      var sz = TB.mixSize({ baseImg: baseImg, layers: layers }, MAX_SIDE);
+      return TB.compose({ w: sz.w, h: sz.h, baseImg: baseImg, layers: layers, baseFlipY: true, baseColor: '#ffffff' });
+    }
+    function layerMix(l, rl) {
+      return {
+        img: rl.img, flipY: l.flipY !== false,
+        opacity: TB.clampNum(l.opacity != null ? l.opacity : 1, 0, 1),
+        blend: l.blend || 'normal',
+        mask: rl.mask || null
+      };
     }
 
     /* 重新从配置里灌一次编辑层栈（丢掉当前栈）。
@@ -2657,7 +2898,9 @@
         var c = readCfg(docOf(), slot);
         return !!(c.layers.length || c.baked);
       },
-      rekey: rekey, selectSlot: selectSlot, adoptSlot: adoptSlot, listSlots: listSlots,
+      rekey: rekey, selectSlot: selectSlot, adoptSlot: adoptSlot, copySlot: copySlot, listSlots: listSlots,
+      /* UV 编辑器：当前槽 / 只读层描述 / 单层或合成预览 / 槽切换订阅 */
+      currentSlot: currentSlot, layersOf: layersOf, previewCanvas: previewCanvas, onSlotChange: onSlotChange,
       /* 当前绘制层：md-paint 落笔时问「并进哪一层」，抬笔后由建模 App 通知新层已入栈。
        * addPaintLayer 供面板「＋ 绘制层」直接调用。 */
       paintTarget: paintTarget, notePaintPushed: notePaintPushed, notePaintMerged: notePaintMerged,

@@ -103,6 +103,11 @@
    * 每个 UV 岛都会落到上下镜像的那个岛 —— 视口里就是整张贴图碎成乱面。
    * 典型场景：模型库是 glTF 约定（baseFlipY=false），打开建模 App 配的图层
    * （建模 App 画布 v=0 在下，flipY=true），不翻就一定错位。 */
+  /* 层合成用的临时画布：整张 W×H。
+   * 以前每次 compose 都 new 一张 2048²（约 16MB），画笔 / 擦除每帧调用时
+   * 光分配与 GC 就能吃掉十几毫秒；这里按尺寸复用一张，同步路径没有重入。 */
+  var COMPOSE_TMP = null;
+
   function compose(o) {
     o = o || {};
     var W = Math.max(4, Math.round(o.w || 1024));
@@ -124,8 +129,10 @@
     ctx.fillRect(0, 0, W, H);
     if (o.baseImg && o.baseImg.width) ctx.drawImage(o.baseImg, 0, 0, W, H);
 
-    var tmp = document.createElement('canvas');
-    tmp.width = W; tmp.height = H;
+    var tmp = COMPOSE_TMP;
+    if (!tmp) tmp = COMPOSE_TMP = document.createElement('canvas');
+    if (tmp.width !== W) tmp.width = W;
+    if (tmp.height !== H) tmp.height = H;
     var tctx = tmp.getContext('2d');
     var ls = o.layers || [];
     /* 合成结果按底座约定当贴图：层 / 遮罩的约定与它不同就先翻一次 */

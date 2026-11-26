@@ -96,9 +96,13 @@
 
   /* 模糊层：canvas 存的是「笔刷遮罩」（alpha），回放时把当前画布整体模糊一次，
    * 再按遮罩把模糊结果盖回去。存模糊后的像素会把下面那一层的内容锁死，
-   * 换底座 / 换混合层之后就会对不上。 */
+   * 换底座 / 换混合层之后就会对不上。
+   *
+   * box（cv 坐标）非空 = 只重算这一块：模糊核需要邻域，所以从外扩 box 取源，
+   * 但只写回 box。绘画时每帧只动笔刷包围盒，不再整张 2048² 做 filter。 */
   var BLUR_TMP = null;
-  function blurMasked(cv, mask, radius) {
+  var BLUR_BOX = null;
+  function blurMasked(cv, mask, radius, box) {
     var W = cv.width, H = cv.height;
     if (!(radius > 0) || !mask || !mask.width) return cv;
     /* 半径按画布缩放：遮罩是在绘画工作副本（最高 2048）上量的，
@@ -106,6 +110,43 @@
      * 小贴图上会被糊成一整片。 */
     var r = radius * (W / mask.width);
     if (!(r > 0.2)) return cv;
+    if (box && box.w > 0 && box.h > 0) {
+      var pad = Math.ceil(r) + 2;
+      var ex0 = Math.max(0, Math.floor(box.x - pad));
+      var ey0 = Math.max(0, Math.floor(box.y - pad));
+      var ex1 = Math.min(W, Math.ceil(box.x + box.w + pad));
+      var ey1 = Math.min(H, Math.ceil(box.y + box.h + pad));
+      var ew = ex1 - ex0, eh = ey1 - ey0;
+      if (!(ew > 0 && eh > 0)) return cv;
+      var tb = BLUR_BOX;
+      if (!tb) tb = BLUR_BOX = document.createElement('canvas');
+      if (tb.width !== ew) tb.width = ew;
+      if (tb.height !== eh) tb.height = eh;
+      var bg = tb.getContext('2d');
+      bg.setTransform(1, 0, 0, 1, 0, 0);
+      bg.globalAlpha = 1;
+      bg.globalCompositeOperation = 'source-over';
+      bg.clearRect(0, 0, ew, eh);
+      if ('filter' in bg) bg.filter = 'blur(' + r.toFixed(2) + 'px)';
+      bg.drawImage(cv, ex0, ey0, ew, eh, 0, 0, ew, eh);
+      if ('filter' in bg) bg.filter = 'none';
+      /* 遮罩按同一比例裁出外扩区域，保证笔尖边缘的羽化位置对得上 */
+      var mx = ex0 * mask.width / W, my = ey0 * mask.height / H;
+      var mw = ew * mask.width / W, mh = eh * mask.height / H;
+      bg.globalCompositeOperation = 'destination-in';
+      bg.drawImage(mask, mx, my, mw, mh, 0, 0, ew, eh);
+      bg.globalCompositeOperation = 'source-over';
+      /* 只写回请求的 box（扩展区可能已经糊过一次，再写会重复模糊） */
+      var bx0 = Math.max(ex0, Math.floor(box.x));
+      var by0 = Math.max(ey0, Math.floor(box.y));
+      var bx1 = Math.min(ex1, Math.ceil(box.x + box.w));
+      var by1 = Math.min(ey1, Math.ceil(box.y + box.h));
+      if (bx1 > bx0 && by1 > by0) {
+        cv.getContext('2d').drawImage(tb, bx0 - ex0, by0 - ey0, bx1 - bx0, by1 - by0,
+          bx0, by0, bx1 - bx0, by1 - by0);
+      }
+      return cv;
+    }
     var tmp = BLUR_TMP;
     if (!tmp) tmp = BLUR_TMP = document.createElement('canvas');
     if (tmp.width !== W) tmp.width = W;
@@ -187,6 +228,13 @@
     if (!r || !r.ops.length) return null;
     var list = filterKinds(r.ops, opt.kinds);
     if (!list.length) return null;
+    /* 整组都被「眼睛」关掉时没有可回放的像素：返回 null 让调用方回到
+     * 底座 / 白模，而不是拿一张透明画布当贴图（会渲染成黑色）。 */
+    var any = false;
+    for (var q = 0; q < list.length; q++) {
+      if (list[q] && list[q].on !== false) { any = true; break; }
+    }
+    if (!any) return null;
     var base = opt.base || null;
     var baseKey = (opt.baseKey || '') + '|k:' + (opt.kinds ? opt.kinds.join(',') : '*');
     if (r.cache && r.cacheRev === r.rev && r.cacheBase === baseKey) return r.cache;
@@ -309,12 +357,13 @@
     }
     return p;
   }
-  /* 还有几层的像素没编完（落盘要等它归零，否则会把笔迹写成空层） */
+  /* 还有几层的像素没编完（落盘要等它归零，否则会把笔迹写成空层）。
+   * 隐藏层也要编码：显隐只是合成开关，层本身仍然要能存下来再显示。 */
   function pendingSrc(doc, slot) {
     var list = ops(doc, slot), n = 0;
     for (var i = 0; i < list.length; i++) {
       var op = list[i];
-      if (op && op.on !== false && !op.src && op.canvas && op.canvas.width) n++;
+      if (op && !op.src && op.canvas && op.canvas.width) n++;
     }
     return n;
   }
@@ -322,24 +371,27 @@
     var list = ops(doc, slot), jobs = [];
     for (var i = 0; i < list.length; i++) {
       var op = list[i];
-      if (op && op.on !== false && !op.src) jobs.push(srcAsync(op));
+      if (op && !op.src) jobs.push(srcAsync(op));
     }
     return Promise.all(jobs);
   }
 
   /* 层 → 可存进配置的描述（不含像素，只有 src 与参数）。
-   * 这是 v4 配置里 `ops` 字段的唯一生成口径。 */
+   * 这是 v4 配置里 `ops` 字段的唯一生成口径。
+   * 隐藏层（on:false）也要写：图层列表里的「眼睛」是管理层，
+   * 关掉只是不参与合成，重开页面后还得能原样显示出来。 */
   function toDesc(doc, slot) {
     var list = ops(doc, slot), out = [];
     for (var i = 0; i < list.length; i++) {
       var op = list[i];
-      if (!op || op.on === false) continue;
+      if (!op) continue;
       var src = srcOf(op);
       if (!src) continue;
       out.push({
         type: op.type || 'stroke',
         mode: op.mode === 'erase' ? 'erase' : 'normal',
         op: op.op == null ? 1 : op.op,
+        on: op.on !== false,
         radius: op.radius || 0,
         w: op.canvas ? op.canvas.width : (op.w || 0),
         h: op.canvas ? op.canvas.height : (op.h || 0),
@@ -364,6 +416,8 @@
       type: desc.type || 'stroke',
       mode: desc.mode === 'erase' ? 'erase' : 'normal',
       op: desc.op == null ? 1 : desc.op,
+      /* 老配置没有 on 字段：默认显示（与之前的语义一致） */
+      on: desc.on !== false,
       radius: desc.radius || 0,
       label: desc.label || '',
       canvas: cv, w: cv.width, h: cv.height,

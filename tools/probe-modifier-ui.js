@@ -33,6 +33,18 @@ const check = (ok, name, extra) => {
   await page.evaluate(() => window.openDeskApp('modeldesk'));
   await page.waitForTimeout(2400);
 
+  /* 修改器是细节面板底部卡槽的一页：先确保细节面板开着，再切到「修改器」 */
+  await page.evaluate(() => {
+    const tg = document.getElementById('mdPropsToggle');
+    if (tg && !window.modelDesk.getState().showProps) tg.click();
+  });
+  await page.waitForTimeout(250);
+  await page.evaluate(() => {
+    const b = document.querySelector('.md-pdock-b[data-md-page="modifier"]');
+    if (b) b.click();
+  });
+  await page.waitForTimeout(250);
+
   const read = () => page.evaluate(() => {
     const d = window.modelDesk.__debug();
     const node = SeedModel.Scene.nodeOf(d.doc);
@@ -45,13 +57,17 @@ const check = (ok, name, extra) => {
     };
   });
 
-  /* 面板入口：属性编辑器里必须有「修改器」分区和三个添加按钮 */
-  const sec = await page.evaluate(() => ({
-    hasSec: !!Array.from(document.querySelectorAll('.md-h2')).find(h => h.textContent.indexOf('修改器') >= 0),
-    adds: Array.from(document.querySelectorAll('.md-mod-add button')).map(b => b.dataset.mdMod),
-    hadDocFace: window.modelDesk.getState().faces
-  }));
-  check(sec.hasSec, '属性编辑器里有「修改器」分区', '');
+  /* 面板入口：细节面板「修改器」页里必须有分区和三个添加按钮 */
+  const sec = await page.evaluate(() => {
+    const on = document.querySelector('.md-pdock-b.on[data-md-page]');
+    return {
+      hasSec: !!Array.from(document.querySelectorAll('.md-h2')).find(h => h.textContent.indexOf('修改器') >= 0),
+      adds: Array.from(document.querySelectorAll('.md-mod-add button')).map(b => b.dataset.mdMod),
+      page: on ? on.dataset.mdPage : '',
+      hadDocFace: window.modelDesk.getState().faces
+    };
+  });
+  check(sec.hasSec && sec.page === 'modifier', '细节面板「修改器」页里有「修改器」分区', 'page=' + sec.page);
   check(sec.adds.join(',') === 'subdivision,mirror,solidify', '细分 / 镜像 / 加厚三个入口都在',
     sec.adds.join(','));
   check(sec.hadDocFace === 6, '默认文档是 6 面盒子', sec.hadDocFace + ' 面');

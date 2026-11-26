@@ -148,6 +148,10 @@
       img: null, imgName: '',
       cu: 0.5, cv: 0.5, scale: 380,
       corners: [], cornerSet: Object.create(null), selFaces: [],
+      /* 材质层栈适配：当前槽与材质页同源；其它槽只显示不可选；preview 是只读预览口径
+       * （'all' 或 'layer:i' / 'op:i'），previewHidden 是图层面板「眼睛」的仅预览显隐。 */
+      slot: -1, showOther: true, layerPanel: true, preview: 'all',
+      previewHidden: Object.create(null),
       syncedFaces: '', hover: null, drag: null, marquee: null, menu: null, drawRaf: 0, frameSkip: 0, lastMs: 0,
       faceCache: null
     }
@@ -1996,6 +2000,9 @@
         '<div class="md-uvrow">',
         '<button type="button" class="md-uvbtn" data-md-act="uv">打开 UV 编辑器</button>',
         '<button type="button" class="md-uvbtn' + (UV_CHECK.on ? ' on' : '') + '" data-md-act="uv-check">UV 对照贴图</button>',
+        '</div>',
+        '<div class="md-uvrow">',
+        '<button type="button" class="md-uvbtn" data-md-act="uv-repack" title="自动铺满：原排布紧凑时只等比放大，否则重新装箱；两种候选取岛更大的一种">重排 UV（铺满贴图）</button>',
         '</div>',
         '<div class="md-note">对照贴图只在视口里临时铺棋盘格，用来检查 UV 拉伸、朝向与接缝；不改材质、不进历史，关掉即还原。</div>',
         '</div>',
@@ -5667,10 +5674,11 @@
 
   /* 挂图 / 读图 / 解码状态见 js/md-material-store.js（STORE）。 */
 
-  function makeMaterials(forMesh) {
+  function makeMaterials(forMesh, forNode) {
     var mats = st.doc.materials || {};
     var names = mats.slotNames || [];
     var colors = mats.slotColors || [];
+    var ownerId = forNode && forNode.id ? String(forNode.id) : '';
     /* ⚠ 槽数必须按「这份网格自己用到的」算，不是激活节点。
      * buildExportRoot 会给每个可见节点各建一份材质 —— 以前一律按 st.mesh
      * （激活节点）算，非激活对象的面引用了更后面的槽就拿到 undefined 材质：
@@ -5696,8 +5704,8 @@
       /* 只挂「图层栈合成出来的图」。这个材质槽没有任何图层 / 笔迹 / 烘焙时，
        * 视口按契约显示白模：白底 + 无贴图，而不是导入时抽出来的基础色贴图。
        * 导出路径由 prepareExportMaps 逐槽递归合成后再挂，不依赖这里。 */
-      var hasContent = !!(MIX && MIX.hasContent && MIX.hasContent(i));
-      var mixTex = (MIX && MIX.texFor(i)) || null;
+      var hasContent = !!(MIX && MIX.hasContent && MIX.hasContent(i, ownerId));
+      var mixTex = (MIX && MIX.texFor(i, ownerId)) || null;
       if (mixTex) mat.map = mixTex;
       /* 显示开关要能还原：材质本色 / 原始贴图在这里留底（见 applyViewFlags） */
       if (!hasContent) mat.color.set('#ffffff');
@@ -5860,7 +5868,13 @@
       l3EyeR: { value: new THREE.Vector3(0.03, 0.02, 0.03) },
       l3MouthC: { value: new THREE.Vector3(0, 0, 0) },
       l3MouthR: { value: new THREE.Vector3(0.03, 0.02, 0.04) },
-      l3Org: { value: new THREE.Vector3(origin[0], origin[1], origin[2]) }
+      l3Org: { value: new THREE.Vector3(origin[0], origin[1], origin[2]) },
+      /* 外观（肤色 / 虹膜 / 眉毛粗细）：组件没提供 shapeLooks 时这些值永远是中性，
+       * 而 GLSL 里没有对应声明 —— 多出来的 uniform 不影响编译。 */
+      l3SkinTint: { value: new THREE.Color(1, 1, 1) },
+      l3IrisTint: { value: new THREE.Color(0.502, 0.6, 0.933) },
+      l3IrisOn: { value: 0 },
+      l3BrowK: { value: 0 }
     };
     if (typeof def.shapeInfo === 'function') {
       var defs = def.shapeInfo().defs || [];
@@ -5920,6 +5934,13 @@
               '    float l3core = smoothstep( 0.46, 0.56, l3sel ) * l3SelA;\n' +
               '    gl_FragColor.rgb = mix( gl_FragColor.rgb, l3SelColor, l3core );\n' +
               '  }');
+          /* 外观着色（肤色 / 虹膜 / 眉毛）：必须在 map_fragment **之后**（此时 diffuseColor
+           * 已含贴图，且 map / vUv 已声明），并且只对实体材质。组件没给 look 就整段跳过。 */
+          if (!forOverlay && glsl.look) {
+            shader.fragmentShader = shader.fragmentShader.replace(
+              '#include <map_fragment>',
+              '#include <map_fragment>\n' + glsl.look);
+          }
         };
         m.needsUpdate = true;
       })(mats[i]);
@@ -5957,6 +5978,18 @@
       }
     } else {
       U.l3SelA.value = 0;
+    }
+    /* 外观：组件把 params 翻成 uniform 值（App 不认识「肤色」是什么），
+     * 只写 U 里真的有的键 —— 老组件的 bundle 没有这几项。 */
+    if (def && typeof def.shapeLooks === 'function') {
+      var lk = null;
+      try { lk = def.shapeLooks(p); } catch (e) { lk = null; }
+      if (lk) {
+        if (U.l3SkinTint && lk.skin) U.l3SkinTint.value.setRGB(lk.skin[0], lk.skin[1], lk.skin[2]);
+        if (U.l3IrisTint && lk.iris) U.l3IrisTint.value.setRGB(lk.iris[0], lk.iris[1], lk.iris[2]);
+        if (U.l3IrisOn) U.l3IrisOn.value = lk.irisOn ? 1 : 0;
+        if (U.l3BrowK) U.l3BrowK.value = Number(lk.browK) || 0;
+      }
     }
   }
 
@@ -6539,7 +6572,7 @@
     var geo = SeedModel.Mesh.buildGeometry(mesh, { cache: cache !== false });
     var skin = makeSkinFor(node, geo);
     var compGroups = componentGroupMats(node);
-    var mats = fitGroupMaterials(makeMaterials(mesh), compGroups);
+    var mats = fitGroupMaterials(makeMaterials(mesh, node), compGroups);
     /* 眼片位移：只有声明了 eyeSheet() 的组件才挂（头模）。
      * 两组材质都挂 —— 皮肤上那块贴片是主体；被遮住的眼球几何一起挪，
      * 免得它在偏移后的皮肤下面顶出来（这是「转视角穿模」的一种来源）。 */
@@ -7406,7 +7439,7 @@
     clearToolPreview(true);
     if (!mesh) return false;
     var geo = SeedModel.Mesh.buildGeometry(mesh, { cache: false });
-    var obj = new THREE.Mesh(geo, makeMaterials());
+    var obj = new THREE.Mesh(geo, makeMaterials(mesh, st.node));
     obj.name = 'tool-preview-mesh';
     obj.userData.mdPart = 'solid';
     var host = previewParent();
@@ -10172,6 +10205,7 @@
       case 'isolate': toggleIsolate(); break;
       case 'uv': openUVEditor(); break;
       case 'uv-check': setUvChecker(!UV_CHECK.on); break;
+      case 'uv-repack': uvCommand('repack'); break;
       case 'projbake': openProjBake(); break;
       case 'tex': openTextureEditor(); break;
       case 'prim-create': createPrimitive(); break;
@@ -10395,8 +10429,8 @@
       hbItem('材质槽', '', function () { openTextureEditor(); }, false, false, '', false, { icon: 'view', panel: hbPanelSpec('材质槽 / 贴图', [], null, '在 3D 查看器里设置贴图（已接入）。') }),
       hbItem('展开', '', function () { openUVEditor(); uvCommand('unwrap'); }, false, false, '', false,
         { icon: 'island', panel: hbPanelSpec('展开 UV', [], null, '打开 UV 编辑器并按壳的主平面拍平，然后装箱到 0–1。') }),
-      hbItem('排布', '', function () { openUVEditor(); uvCommand('pack'); }, false, false, '', false,
-        { icon: 'island', panel: hbPanelSpec('排布 UV', [], null, '货架装箱：按壳高度排序后从左到右摆进 0–1，间距 2%。') }),
+      hbItem('重排', '', function () { openUVEditor(); uvCommand('repack'); }, false, false, '', false,
+        { icon: 'island', panel: hbPanelSpec('重排 UV', [], null, '自动铺满当前对象的 UV：原排布紧凑时保持排列只作等比放大，否则重新装箱；两种候选取岛更大的一种（Ctrl+Z 可撤销）。') }),
       hbItem('分离', 'X5g', function () { openUVEditor(); uvCommand('sepShells'); }, false, false, '', false,
         { icon: 'island', panel: hbPanelSpec('分离 UV', [], null, '把选中的 UV 岛从原壳拆成独立壳；先在 UV 编辑器里选中 UV 点 / 面。') }),
       hbItem('缝合', '', function () { openUVEditor(); uvCommand('stitch'); }, false, false, '', false,
@@ -11412,6 +11446,9 @@
         var node = SeedModel.Scene.addMeshNode(st.doc, {
           name: def.name,
           mesh: mesh,
+          /* 组件自带材质组（头模皮肤 / 眼睛）默认落在 0、1 槽；
+           * 文档里已有对象占着就必须分配独占槽，否则 AI 贴一层图所有对象一起变。 */
+          isolate: true,
           transform: { position: [px, 0, 0], rotation: [0, 0, 0, 1], scale: [1, 1, 1] }
         });
         if (!node) return false;
@@ -11529,6 +11566,8 @@
       var node = SeedModel.Scene.addMeshNode(st.doc, {
         name: meta.name,
         mesh: mesh,
+        /* 基础体一律从 0 槽起，已有对象占着 0 就迁到独占槽 */
+        isolate: true,
         transform: { position: [at * 1.2, 0, 0], rotation: [0, 0, 0, 1], scale: [1, 1, 1] }
       });
       if (!node) return false;
@@ -11830,11 +11869,16 @@
       materials: { slotNames: slotNames, slotColors: slotColors, slotMaps: slotMaps }
     });
     var firstNode = SeedModel.Scene.nodeOf(doc);
+    /* 同一资产内的多个对象可能共用一个材质（一套 UV / 一张图），这是有意的：
+     * 打上同一个 slotGroup，打开文档时迁移不会把它们拆开，也不会互相抢槽。 */
+    var slotGroup = 'asset-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 6);
+    firstNode.slotGroup = slotGroup;
     for (var i = 1; i < built.length; i++) {
-      SeedModel.Scene.addMeshNode(doc, {
+      var add = SeedModel.Scene.addMeshNode(doc, {
         name: built[i].name || (title + ' ' + (i + 1)),
         mesh: built[i].mesh
       });
+      if (add) add.slotGroup = slotGroup;
     }
     SeedModel.Scene.setActiveNode(doc, firstNode.id);
     /* 新导入的模型默认选中第一个对象：它没有「用户清空过选择」的历史，
@@ -12075,6 +12119,8 @@
     var xOff = SeedModel.Scene.nodesOf(st.doc).length;
     var added = 0;
     var lvName = '';
+    /* 同一个资产里的多个对象共用一套材质是有意的；同组允许共享，打开时迁移不拆 */
+    var slotGroup = 'asset-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 6);
     var ok = slotEdit('置于：' + (src.name || pack.id), function () {
       /* 1) 源材质整体并入目标材质库：每个槽拿新 id，不和已有模型共享 */
       var merge = SeedModel.Scene.adoptMaterials(st.doc, src);
@@ -12098,6 +12144,7 @@
           }
         });
         if (!node) return;
+        node.slotGroup = slotGroup;
         node.visible = it.node.visible !== false;
         if (!first) first = node;
         newIds.push(node.id);
@@ -12472,11 +12519,25 @@
           }
         }
         if (targets.length) {
+          /* 捏脸烘焙不能把模型自带的形态键（头模表情等）顶掉：
+           * 旧实现直接覆盖 morphAttributes，改过脸型后导出就没有表情键了。
+           * 这里把原有形态键接在后面，名字 / 权重按各自的字典对齐。 */
+          var prevAttrs = (geo.morphAttributes && geo.morphAttributes.position) || [];
+          var prevNames = (geo.userData && geo.userData.mdMorphNames) || [];
+          var prevInfl = o.morphTargetInfluences || [];
+          for (var pi = 0; pi < prevAttrs.length; pi++) {
+            var pn = prevNames[pi] || ('morph_' + pi);
+            if (names.indexOf(pn) >= 0) continue;
+            targets.push(prevAttrs[pi]);
+            names.push(pn);
+            infl.push(Number(prevInfl[pi]) || 0);
+          }
           g2.morphAttributes.position = targets;
           o.morphTargetInfluences = infl;
           var dict = {};
           names.forEach(function (nm, ni) { dict[nm] = ni; });
           o.morphTargetDictionary = dict;
+          g2.userData.mdMorphNames = names;
         }
         o.geometry = g2;
         /* ⚠ mdShapeBaked 必须放 geometry.userData（→ GLB 的 primitive.extras）：
@@ -12831,7 +12892,7 @@
     /* 压缩包：模型 + 贴图分开存。OBJ 用 MTL 指路，FBX 用 Texture/Video 节点指路，
      * 贴图统一放 textures/，解压后直接打开模型文件即可看到贴图。 */
     objz: { label: 'OBJ 包', ext: 'zip', mime: 'application/zip', desc: 'OBJ + MTL + PNG 贴图压缩包（保留四边形与对象分组；形态键另存 .shapes.json）' },
-    fbxz: { label: 'FBX 包', ext: 'zip', mime: 'application/zip', desc: 'FBX + PNG 贴图压缩包（ASCII 7.4）' }
+    fbxz: { label: 'FBX 包', ext: 'zip', mime: 'application/zip', desc: 'FBX（二进制 7.4）+ PNG 贴图压缩包（材质按对象 × 槽区分；形态键写 BlendShape）' }
   };
   function expNum(n) {
     if (!isFinite(n)) return '0';
@@ -13074,27 +13135,32 @@
     if (!objects.length) return null;
     return {
       format: 'modeldesk-shapes/1',
-      note: 'OBJ 格式没有形态键；deltas 为相对基形的 Float32 位移（小端 base64），对象名对应 OBJ 的 o 语句，vertexCount 是文档网格顶点数（未按 UV 拆点）。捏脸形变已直接烘焙进顶点。要直接可编辑的形态键请导出 GLB。',
+      note: 'OBJ 格式没有形态键；deltas 为相对基形的 Float32 位移（小端 base64），对象名对应 OBJ 的 o 语句，vertexCount 是文档网格顶点数（未按 UV 拆点）。捏脸形变已直接烘焙进顶点。要直接可编辑的形态键请导出 GLB / FBX。',
       objects: objects
     };
   }
 
-  /* ---------------- FBX（ASCII 7.4）----------------
-   * three.js 没有 FBX 导出器，这里写一份最小的 ASCII FBX：几何 + 逐面材质 +
-   * Texture/Video 节点指到压缩包里的 PNG。目标是 Blender / Maya / 3ds Max
-   * 能直接打开；不写动画、骨骼、相机这些建模 App 不产出的东西。 */
-  function exportFBXText(root, hasTex) {
+  /* ---------------- FBX（二进制 7.4）----------------
+   * three.js 没有 FBX 导出器，这里写一份最小的**二进制** FBX 7.4：几何 +
+   * 逐面材质 + Texture/Video 节点 + BlendShape 形态键。
+   * 为什么不是 ASCII：Blender 4/5 已明确拒绝 ASCII FBX（"ASCII FBX files are
+   * not supported"），导入后场景是空的；Maya / 3ds Max 也以二进制为主。
+   * 不写动画、骨骼、相机这些建模 App 不产出的东西。 */
+  function exportFBXBinary(root, plan) {
     root.updateMatrixWorld(true);
-    var mats = (st.doc && st.doc.materials) || {};
-    var slotNames = mats.slotNames || [], slotColors = mats.slotColors || [];
-    var nSlots = Math.max(slotNames.length, slotColors.length, hasTex.length, 1);
+    /* 材质 / 贴图跟 OBJ 包用同一份清单：头模的脸是组件表面 / 节点 AI 贴图，
+     * 不在材质槽里；按槽下标导出，FBX 里同样只剩身体和头发。 */
+    plan = plan || collectExportMaterials(root, true);
     var nextId = 1000000;
     var records = [];
     var v = new THREE.Vector3();
     var nm = new THREE.Matrix3();
+    var meshIdx = -1;
 
     root.traverse(function (o) {
       if (!o.isMesh || !o.geometry || !o.userData || o.userData.mdPart !== 'solid') return;
+      meshIdx++;
+      var pm = plan.meshes[meshIdx] || { name: fbxName(o.name || ('Mesh' + records.length)), mats: [] };
       var g = o.geometry, pos = g.attributes.position;
       if (!pos) return;
       var uv = g.attributes.uv, nor = g.attributes.normal;
@@ -13104,7 +13170,7 @@
       if (!polys) return;
       var m = o.matrixWorld;
       nm.getNormalMatrix(m);
-      var verts = [], pvi = [], normals = [], uvs = [], polyMat = [];
+      var verts = [], pvi = [], normals = [], uvs = [], polySlot = [];
       for (var i = 0; i < pos.count; i++) {
         v.fromBufferAttribute(pos, i).applyMatrix4(m);
         verts.push(v.x, v.y, v.z);
@@ -13116,7 +13182,7 @@
           var gr = groups[gi];
           if (p * 3 >= gr.start && p * 3 < gr.start + gr.count) { mi = gr.materialIndex || 0; break; }
         }
-        polyMat.push(mi);
+        polySlot.push(mi);
         var ax = 0, ay = 0, az = 0, bx = 0, by = 0, bz = 0, cx = 0, cy = 0, cz = 0;
         for (var k = 0; k < 3; k++) {
           var b = p * 3 + k, idx = seq ? seq[b] : b;
@@ -13138,196 +13204,592 @@
           for (var k2 = 0; k2 < 3; k2++) normals.push(nx, ny, nz);
         }
       }
+      /* Edges：**成对**写（每两个值指向 PolygonVertexIndex 里的两个角，构成一条边）。
+       * 之前只写一个值，数组长度会变成奇数 —— FBX SDK 校验边表直接失败，
+       * Maya 会把整个文件丢掉（不建任何对象）。立方体三角化后边数正好是偶数，
+       * 所以只有立方体能过，真实模型全挂。 */
+      var edges = [], edgeSeen = Object.create(null);
+      for (var pe = 0; pe < polys; pe++) {
+        for (var ke = 0; ke < 3; ke++) {
+          var c0 = pe * 3 + ke, c1 = pe * 3 + (ke + 1) % 3;
+          var va = pvi[c0], vb = pvi[c1];
+          var ekey = va < vb ? va * 1e7 + vb : vb * 1e7 + va;
+          if (edgeSeen[ekey]) continue;
+          edgeSeen[ekey] = 1;
+          edges.push(c0, c1);
+        }
+      }
       var mid = nextId++, gid = nextId++;
+      /* 形态键：FBX 的 Shape.Vertices 存的是**相对基形的位移**（Blender / three
+       * 都按相对量加回基形），`Indexes` 指向基形顶点。名字优先取
+       * morphTargetDictionary（GLB 也用它），没有再用几何上的 mdMorphNames。 */
+      var shapes = [];
+      var mLists = (g.morphAttributes && g.morphAttributes.position) || [];
+      if (mLists.length) {
+        var dNames = [];
+        if (o.morphTargetDictionary) {
+          Object.keys(o.morphTargetDictionary).forEach(function (kk) {
+            dNames[o.morphTargetDictionary[kk]] = kk;
+          });
+        }
+        var gNames = (g.userData && g.userData.mdMorphNames) || [];
+        var infl = o.morphTargetInfluences || [];
+        var relative = g.morphTargetsRelative !== false;
+        for (var si = 0; si < mLists.length; si++) {
+          var attr = mLists[si], idxArr = [], valArr = [];
+          var vn = Math.min(attr.count, pos.count);
+          for (var vi = 0; vi < vn; vi++) {
+            var dx = attr.getX(vi), dy = attr.getY(vi), dz = attr.getZ(vi);
+            if (!relative) {
+              dx -= verts[vi * 3]; dy -= verts[vi * 3 + 1]; dz -= verts[vi * 3 + 2];
+            }
+            if (Math.abs(dx) + Math.abs(dy) + Math.abs(dz) < 1e-7) continue;
+            idxArr.push(vi);
+            /* Vertex 渲染顺序与导出顶点一一对应，位移直接写入；FBX 的 Shape
+             * Vertices 存的是相对基形的位移，不是绝对坐标。 */
+            valArr.push(dx, dy, dz);
+          }
+          if (!idxArr.length) continue;
+          shapes.push({
+            name: fbxName(dNames[si] || gNames[si] || ('Shape' + si)),
+            weight: Number(infl[si]) || 0,
+            idx: idxArr, vals: valArr
+          });
+        }
+      }
+      /* 法线 / UV 的 ReferenceInformationType 用 IndexToDirect（FBX SDK 文档要求
+       * 法线这样写，Autodesk 与 Blender 的导出文件都是如此）。这里不做去重，
+       * 索引就是 0..角数-1 的原样映射，和 Blender 在无去重时写的一样。 */
+      var normIdx = [], uvIdx = [];
+      for (var ii = 0; ii < pvi.length; ii++) {
+        if (normals.length) normIdx.push(ii);
+        if (uvs.length) uvIdx.push(ii);
+      }
       records.push({
-        name: fbxName(o.name || ('Mesh' + records.length)),
-        mid: mid, gid: gid,
-        verts: verts, pvi: pvi, normals: normals, uvs: uvs, polyMat: polyMat
+        name: fbxName(pm.name),
+        mid: mid, gid: gid, planIdx: meshIdx,
+        verts: verts, pvi: pvi, normals: normals, uvs: uvs, shapes: shapes,
+        edges: edges, normIdx: normIdx, uvIdx: uvIdx,
+        /* 先记槽号，材质表建好后再换成全局材质下标 */
+        polySlot: polySlot, polyMat: null
       });
     });
 
+    /* 材质按「对象 × 槽」建：头模的脸和身体即使槽号相同也是两张不同的图，
+     * 按槽合并会把它们混成一个材质，FBX 里就只剩身体 / 头发。 */
     var matsOut = [], texsOut = [], vidsOut = [];
-    for (var mi = 0; mi < nSlots; mi++) {
-      var mid = nextId++;
-      var c = hexToRGB(slotColors[mi] || '#c9ccd4');
-      matsOut.push({ id: mid, name: fbxName(slotNames[mi] || ('slot_' + mi)), color: c });
-      if (hasTex[mi]) {
-        var tid = nextId++, vid = nextId++;
-        var png = 'textures/tex_' + mi + '.png';
-        texsOut.push({ id: tid, vid: vid, mat: mid, name: fbxName(slotNames[mi] || ('slot_' + mi)), file: png });
-        vidsOut.push({ id: vid, name: fbxName(slotNames[mi] || ('slot_' + mi)), file: png });
-      }
-    }
-
-    var out = [];
-    out.push('; FBX 7.4.0 project file');
-    out.push('; Generated by modeldesk');
-    out.push('FBXHeaderExtension:  {');
-    out.push('  FBXHeaderVersion: 1003');
-    out.push('  FBXVersion: 7400');
-    out.push('  Creator: "modeldesk"');
-    out.push('}');
-    out.push('GlobalSettings:  {');
-    out.push('  Version: 1000');
-    out.push('  Properties70:  {');
-    out.push('    P: "UpAxis", "int", "Integer", "",1');
-    out.push('    P: "UpAxisSign", "int", "Integer", "",1');
-    out.push('    P: "FrontAxis", "int", "Integer", "",2');
-    out.push('    P: "FrontAxisSign", "int", "Integer", "",1');
-    out.push('    P: "CoordAxis", "int", "Integer", "",0');
-    out.push('    P: "CoordAxisSign", "int", "Integer", "",1');
-    out.push('    P: "UnitScaleFactor", "double", "Number", "",1');
-    out.push('  }');
-    out.push('}');
-    out.push('Definitions:  {');
-    out.push('  Version: 100');
-    out.push('  Count: ' + (1 + records.length * 2 + matsOut.length + texsOut.length * 2));
-    out.push('  ObjectType: "GlobalSettings" {');
-    out.push('    Count: 1');
-    out.push('  }');
-    out.push('  ObjectType: "Model" {');
-    out.push('    Count: ' + records.length);
-    out.push('  }');
-    out.push('  ObjectType: "Geometry" {');
-    out.push('    Count: ' + records.length);
-    out.push('  }');
-    out.push('  ObjectType: "Material" {');
-    out.push('    Count: ' + matsOut.length);
-    out.push('  }');
-    out.push('  ObjectType: "Texture" {');
-    out.push('    Count: ' + texsOut.length);
-    out.push('  }');
-    out.push('  ObjectType: "Video" {');
-    out.push('    Count: ' + vidsOut.length);
-    out.push('  }');
-    out.push('}');
-    out.push('Objects:  {');
     records.forEach(function (r) {
-      out.push('  Geometry: ' + r.gid + ', "Geometry::' + r.name + '", "Mesh" {');
-      out.push('    GeometryVersion: 124');
-      out.push('    Vertices: *' + r.verts.length + ' {');
-      out.push('      a: ' + r.verts.map(expNum).join(','));
-      out.push('    }');
-      out.push('    PolygonVertexIndex: *' + r.pvi.length + ' {');
-      out.push('      a: ' + r.pvi.join(','));
-      out.push('    }');
-      out.push('    LayerElementNormal: 0 {');
-      out.push('      Version: 101');
-      out.push('      Name: ""');
-      out.push('      MappingInformationType: "ByPolygonVertex"');
-      out.push('      ReferenceInformationType: "Direct"');
-      out.push('      Normals: *' + r.normals.length + ' {');
-      out.push('        a: ' + r.normals.map(expNum).join(','));
-      out.push('      }');
-      out.push('    }');
-      if (r.uvs.length) {
-        out.push('    LayerElementUV: 0 {');
-        out.push('      Version: 101');
-        out.push('      Name: "UVMap"');
-        out.push('      MappingInformationType: "ByPolygonVertex"');
-        out.push('      ReferenceInformationType: "Direct"');
-        out.push('      UV: *' + r.uvs.length + ' {');
-        out.push('        a: ' + r.uvs.map(expNum).join(','));
-        out.push('      }');
-        out.push('    }');
+      var pm = plan.meshes[r.planIdx] || { mats: [] };
+      var slotToMat = [], added = 0;
+      /* 每条 Model 的材质槽顺序 = 它自己的材质连接顺序，所以 LayerElementMaterial
+       * 里要写「本对象的第几个材质」，不是全局材质表下标。 */
+      var base = matsOut.length;
+      (pm.mats || []).forEach(function (mt, si) {
+        if (!mt) return;
+        var id = nextId++;
+        matsOut.push({ id: id, name: fbxName(mt.name), color: hexToRGB(mt.color), rec: r });
+        slotToMat[si] = matsOut.length - 1;
+        added++;
+        if (mt.tex) {
+          var tid = nextId++, vid = nextId++;
+          texsOut.push({ id: tid, vid: vid, mat: id, name: fbxName(mt.name), file: mt.tex });
+          vidsOut.push({ id: vid, name: fbxName(mt.name), file: mt.tex });
+        }
+      });
+      /* 没有材质也要给一条默认材质：FBX 的 LayerElementMaterial 指向不存在的下标，
+       * 导入器会报错或把整条网格吞掉。 */
+      if (!added) {
+        var fid = nextId++;
+        matsOut.push({
+          id: fid, name: fbxName((pm.name || ('Mesh' + r.planIdx)) + '_默认'),
+          color: hexToRGB('#c9ccd4'), rec: r
+        });
+        slotToMat[0] = matsOut.length - 1;
       }
-      out.push('    LayerElementMaterial: 0 {');
-      out.push('      Version: 101');
-      out.push('      Name: ""');
-      out.push('      MappingInformationType: "ByPolygon"');
-      out.push('      ReferenceInformationType: "IndexToDirect"');
-      out.push('      Materials: *' + r.polyMat.length + ' {');
-      out.push('        a: ' + r.polyMat.join(','));
-      out.push('      }');
-      out.push('    }');
-      out.push('    Layer: 0 {');
-      out.push('      Version: 100');
-      out.push('      LayerElement:  {');
-      out.push('        Type: "LayerElementNormal"');
-      out.push('        TypedIndex: 0');
-      out.push('      }');
+      r.polyMat = r.polySlot.map(function (slot) {
+        var gi = slotToMat[slot];
+        return gi == null ? 0 : (gi - base);
+      });
+    });
+
+    /* 形态键：每个对象一个 BlendShape 变形器，每个键一个 BlendShapeChannel，
+     * 每个键再挂一份 Shape 几何（受影响顶点下标 + 该键的绝对坐标）。 */
+    var bsOut = [], chOut = [], sgOut = [];
+    records.forEach(function (r) {
+      if (!r.shapes || !r.shapes.length) return;
+      var bid = nextId++;
+      bsOut.push({ id: bid, rec: r });
+      r.shapes.forEach(function (sh) {
+        var cid = nextId++, sid = nextId++;
+        chOut.push({ id: cid, bid: bid, name: sh.name, weight: sh.weight });
+        sgOut.push({ id: sid, cid: cid, name: r.name + '_' + sh.name, idx: sh.idx, vals: sh.vals });
+      });
+    });
+
+    /* ---------- 节点树（二进制 FBX 的中间表示） ---------- */
+    function NB(name, props, kids) { return { n: name, p: props || [], c: kids || [] }; }
+    function PS(v) { return { t: 'S', v: String(v) }; }
+    function PI(v) { return { t: 'I', v: v | 0 }; }
+    function PL(v) { return { t: 'L', v: v }; }
+    function PD(v) { return { t: 'D', v: Number(v) }; }
+    function PC(v) { return { t: 'C', v: v ? 1 : 0 }; }
+    function PIA(v) { return { t: 'i', v: v }; }
+    function PDA(v) { return { t: 'd', v: v }; }
+    /* 原始字节属性（FileId 用）：类型 'R'，内容是任意二进制 */
+    function PR(bytes) { return { t: 'R', v: bytes }; }
+    /* P 节点的第四个属性是「第二类型名」，Blender 导入时会断言：
+     * 数值属性的第二类型必须是 'Number'（int 是 'Integer'），否则直接抛断言。 */
+    function PNode(name, type, vals, type2) {
+      return NB('P', [PS(name), PS(type), PS(type2 || ''), PS('')].concat(vals));
+    }
+    /* 对象名用 Maya / Blender 的 `<名字>\x00\x01<类名>` 约定。Blender 的导入器
+     * 对这个分隔符是硬要求（split 必须正好切成两段），写成 `Geometry::名字` 会直接报错。 */
+    function objRef(name, cls) { return fbxName(name) + '\u0000\u0001' + cls; }
+    var now = new Date();
+    /* SceneInfo 里的时间戳格式与 Blender 一致：DD/MM/YYYY HH:MM:SS.mmm（UTC） */
+    function gmtNow() {
+      var p2 = function (n) { return (n < 10 ? '0' : '') + n; };
+      var p3 = function (n) { return (n < 100 ? '0' : '') + (n < 10 ? '0' : '') + n; };
+      return p2(now.getUTCDate()) + '/' + p2(now.getUTCMonth() + 1) + '/' + now.getUTCFullYear() + ' ' +
+        p2(now.getUTCHours()) + ':' + p2(now.getUTCMinutes()) + ':' + p2(now.getUTCSeconds()) + '.' +
+        p3(now.getUTCMilliseconds());
+    }
+    var rootKids = [];
+
+    rootKids.push(NB('FBXHeaderExtension', [], [
+      NB('FBXHeaderVersion', [PI(1003)]),
+      NB('FBXVersion', [PI(7400)]),
+      NB('EncryptionType', [PI(0)]),
+      NB('CreationTimeStamp', [], [
+        NB('Version', [PI(1000)]),
+        NB('Year', [PI(now.getFullYear())]),
+        NB('Month', [PI(now.getMonth() + 1)]),
+        NB('Day', [PI(now.getDate())]),
+        NB('Hour', [PI(now.getHours())]),
+        NB('Minute', [PI(now.getMinutes())]),
+        NB('Second', [PI(now.getSeconds())]),
+        NB('Millisecond', [PI(now.getMilliseconds())])
+      ]),
+      NB('Creator', [PS('modeldesk')]),
+      /* SceneInfo：Maya 的 FBX 导入器缺这一块会直接放弃整个文件（不报错、不建对象，
+       * 读取时间只剩 0.02 秒）。字段与 Blender 的 io_scene_fbx 输出一致。 */
+      NB('SceneInfo', [PS('GlobalInfo\u0000\u0001SceneInfo'), PS('UserData')], [
+        NB('Type', [PS('UserData')]),
+        NB('Version', [PI(100)]),
+        NB('MetaData', [], [
+          NB('Version', [PI(100)]),
+          NB('Title', [PS('')]),
+          NB('Subject', [PS('')]),
+          NB('Author', [PS('')]),
+          NB('Keywords', [PS('')]),
+          NB('Revision', [PS('')]),
+          NB('Comment', [PS('')])
+        ]),
+        NB('Properties70', [], [
+          NB('P', [PS('DocumentUrl'), PS('KString'), PS('Url'), PS(''), PS('modeldesk.fbx')]),
+          NB('P', [PS('SrcDocumentUrl'), PS('KString'), PS('Url'), PS(''), PS('modeldesk.fbx')]),
+          NB('P', [PS('Original'), PS('Compound'), PS(''), PS('')]),
+          NB('P', [PS('Original|ApplicationVendor'), PS('KString'), PS(''), PS(''), PS('modeldesk')]),
+          NB('P', [PS('Original|ApplicationName'), PS('KString'), PS(''), PS(''), PS('modeldesk')]),
+          NB('P', [PS('Original|ApplicationVersion'), PS('KString'), PS(''), PS(''), PS('1.0')]),
+          NB('P', [PS('Original|DateTime_GMT'), PS('DateTime'), PS(''), PS(''), PS(gmtNow())]),
+          NB('P', [PS('Original|FileName'), PS('KString'), PS(''), PS(''), PS('modeldesk.fbx')]),
+          NB('P', [PS('LastSaved'), PS('Compound'), PS(''), PS('')]),
+          NB('P', [PS('LastSaved|ApplicationVendor'), PS('KString'), PS(''), PS(''), PS('modeldesk')]),
+          NB('P', [PS('LastSaved|ApplicationName'), PS('KString'), PS(''), PS(''), PS('modeldesk')]),
+          NB('P', [PS('LastSaved|ApplicationVersion'), PS('KString'), PS(''), PS(''), PS('1.0')]),
+          NB('P', [PS('LastSaved|DateTime_GMT'), PS('DateTime'), PS(''), PS(''), PS(gmtNow())]),
+          NB('P', [PS('Original|ApplicationNativeFile'), PS('KString'), PS(''), PS(''), PS('')])
+        ])
+      ])
+    ]));
+    /* FileId / CreationTime / Creator：Maya 的 FBX SDK 对这三项很挑。
+     * 实测（同一份立方体，只换这三个节点）：
+     *   用随机 16 字节 FileId + 真实时间 → 导入失败
+     *   用 Blender 导出器里的固定 16 字节 + "1970-01-01 10:00:00:000" → 导入成功
+     * 所以这里直接采用 Blender 那组已知可用的常量，不写随机值 / 当前时间。 */
+    rootKids.push(NB('FileId', [PR(new Uint8Array([0x28, 0xb3, 0x2a, 0xeb, 0xb6, 0x24, 0xcc, 0xc2,
+      0xbf, 0xc8, 0xb0, 0x2a, 0xa9, 0x2b, 0xfc, 0xf1]))]));
+    rootKids.push(NB('CreationTime', [PS('1970-01-01 10:00:00:000')]));
+    rootKids.push(NB('Creator', [PS('modeldesk')]));
+    rootKids.push(NB('GlobalSettings', [], [
+      NB('Version', [PI(1000)]),
+      NB('Properties70', [], [
+        PNode('UpAxis', 'int', [PI(1)], 'Integer'),
+        PNode('UpAxisSign', 'int', [PI(1)], 'Integer'),
+        PNode('FrontAxis', 'int', [PI(2)], 'Integer'),
+        PNode('FrontAxisSign', 'int', [PI(1)], 'Integer'),
+        PNode('CoordAxis', 'int', [PI(0)], 'Integer'),
+        PNode('CoordAxisSign', 'int', [PI(1)], 'Integer'),
+        PNode('OriginalUpAxis', 'int', [PI(-1)], 'Integer'),
+        PNode('OriginalUpAxisSign', 'int', [PI(1)], 'Integer'),
+        /* 本 App 的长度单位是米，FBX 的基准单位是厘米：UnitScaleFactor 写 100，
+         * Blender / Maya 导入后 1 单位 = 1 米。写 1 会让 1.7 米的人变成 1.7 厘米，
+         * 在视口里几乎看不见（和 Blender 自己导出时的取值一致）。 */
+        PNode('UnitScaleFactor', 'double', [PD(100)], 'Number'),
+        PNode('OriginalUnitScaleFactor', 'double', [PD(100)], 'Number'),
+        PNode('AmbientColor', 'ColorRGB', [PD(0), PD(0), PD(0)], 'Color'),
+        PNode('DefaultCamera', 'KString', [PS('Producer Perspective')]),
+        PNode('TimeMode', 'enum', [PI(11)]),
+        PNode('TimeSpanStart', 'KTime', [PL(0)], 'Time'),
+        PNode('TimeSpanStop', 'KTime', [PL(46186158000)], 'Time'),
+        PNode('CustomFrameRate', 'double', [PD(24)], 'Number')
+      ])
+    ]));
+    /* Documents 不是所有导入器都要，但 Maya / Max 缺了会「导入成功但场景空」 */
+    rootKids.push(NB('Documents', [], [
+      NB('Count', [PI(1)]),
+      NB('Document', [PL(nextId++), PS('Scene'), PS('Scene')], [
+        NB('Properties70', [], [
+          PNode('SourceObject', 'object', [PS('')]),
+          PNode('ActiveAnimStackName', 'KString', [PS('')])
+        ]),
+        NB('RootNode', [PL(0)])
+      ])
+    ]));
+    rootKids.push(NB('References', [], []));
+
+    var deformerCount = bsOut.length + chOut.length;
+    /* 计数口径与 Blender 一致：GlobalSettings 也算一个对象（漏算会让个别导入器
+     * 按声明的数量截断对象表）。 */
+    var objectCount = 1 + records.length + (records.length + sgOut.length) +
+      deformerCount + matsOut.length + texsOut.length + vidsOut.length;
+    rootKids.push(NB('Definitions', [], [
+      NB('Version', [PI(100)]),
+      NB('Count', [PI(objectCount)]),
+      NB('ObjectType', [PS('GlobalSettings')], [NB('Count', [PI(1)])]),
+      NB('ObjectType', [PS('Model')], [NB('Count', [PI(records.length)])]),
+      NB('ObjectType', [PS('Geometry')], [NB('Count', [PI(records.length + sgOut.length)])]),
+      NB('ObjectType', [PS('Deformer')], [NB('Count', [PI(deformerCount)])]),
+      NB('ObjectType', [PS('Material')], [NB('Count', [PI(matsOut.length)])]),
+      NB('ObjectType', [PS('Texture')], [NB('Count', [PI(texsOut.length)])]),
+      NB('ObjectType', [PS('Video')], [NB('Count', [PI(vidsOut.length)])])
+    ]));
+
+    var objKids = [];
+    records.forEach(function (r) {
+      var geoKids = [
+        NB('GeometryVersion', [PI(124)]),
+        NB('Vertices', [PDA(r.verts)]),
+        NB('PolygonVertexIndex', [PIA(r.pvi)]),
+        NB('Edges', [PIA(r.edges)]),
+        NB('LayerElementNormal', [PI(0)], [
+          NB('Version', [PI(101)]),
+          NB('Name', [PS('')]),
+          NB('MappingInformationType', [PS('ByPolygonVertex')]),
+          NB('ReferenceInformationType', [PS('IndexToDirect')]),
+          NB('Normals', [PDA(r.normals)]),
+          NB('NormalsIndex', [PIA(r.normIdx)])
+        ])
+      ];
+      var layerKids = [NB('Version', [PI(100)])];
       if (r.uvs.length) {
-        out.push('      LayerElement:  {');
-        out.push('        Type: "LayerElementUV"');
-        out.push('        TypedIndex: 0');
-        out.push('      }');
+        geoKids.push(NB('LayerElementUV', [PI(0)], [
+          NB('Version', [PI(101)]),
+          NB('Name', [PS('UVMap')]),
+          NB('MappingInformationType', [PS('ByPolygonVertex')]),
+          NB('ReferenceInformationType', [PS('IndexToDirect')]),
+          NB('UV', [PDA(r.uvs)]),
+          NB('UVIndex', [PIA(r.uvIdx)])
+        ]));
       }
-      out.push('      LayerElement:  {');
-      out.push('        Type: "LayerElementMaterial"');
-      out.push('        TypedIndex: 0');
-      out.push('      }');
-      out.push('    }');
-      out.push('  }');
-      out.push('  Model: ' + r.mid + ', "Model::' + r.name + '", "Mesh" {');
-      out.push('    Version: 232');
-      out.push('    Properties70:  {');
-      out.push('      P: "Lcl Translation", "Lcl Translation", "", "A",0,0,0');
-      out.push('      P: "Lcl Rotation", "Lcl Rotation", "", "A",0,0,0');
-      out.push('      P: "Lcl Scaling", "Lcl Scaling", "", "A",1,1,1');
-      out.push('      P: "Visibility", "Visibility", "", "A",1');
-      out.push('    }');
-      out.push('    Shading: true');
-      out.push('    Culling: "CullingOff"');
-      out.push('  }');
+      geoKids.push(NB('LayerElementMaterial', [PI(0)], [
+        NB('Version', [PI(101)]),
+        NB('Name', [PS('')]),
+        NB('MappingInformationType', [PS('ByPolygon')]),
+        NB('ReferenceInformationType', [PS('IndexToDirect')]),
+        NB('Materials', [PIA(r.polyMat)])
+      ]));
+      layerKids.push(NB('LayerElement', [], [NB('Type', [PS('LayerElementNormal')]), NB('TypedIndex', [PI(0)])]));
+      if (r.uvs.length) layerKids.push(NB('LayerElement', [], [NB('Type', [PS('LayerElementUV')]), NB('TypedIndex', [PI(0)])]));
+      layerKids.push(NB('LayerElement', [], [NB('Type', [PS('LayerElementMaterial')]), NB('TypedIndex', [PI(0)])]));
+      geoKids.push(NB('Layer', [PI(0)], layerKids));
+      objKids.push(NB('Geometry', [PL(r.gid), PS(objRef(r.name, 'Geometry')), PS('Mesh')], geoKids));
+
+      objKids.push(NB('Model', [PL(r.mid), PS(objRef(r.name, 'Model')), PS('Mesh')], [
+        NB('Version', [PI(232)]),
+        NB('Properties70', [], [
+          PNode('Lcl Translation', 'Lcl Translation', [PD(0), PD(0), PD(0)]),
+          PNode('Lcl Rotation', 'Lcl Rotation', [PD(0), PD(0), PD(0)]),
+          PNode('Lcl Scaling', 'Lcl Scaling', [PD(1), PD(1), PD(1)]),
+          PNode('Visibility', 'Visibility', [PD(1)]),
+          PNode('DefaultAttributeIndex', 'int', [PI(0)], 'Integer'),
+          PNode('InheritType', 'enum', [PI(1)])
+        ]),
+        NB('MultiLayer', [PI(0)]),
+        NB('MultiTake', [PI(0)]),
+        NB('Shading', [PC(1)]),
+        NB('Culling', [PS('CullingOff')])
+      ]));
     });
     matsOut.forEach(function (mt) {
-      out.push('  Material: ' + mt.id + ', "Material::' + mt.name + '", "" {');
-      out.push('    Version: 102');
-      out.push('    ShadingModel: "phong"');
-      out.push('    MultiLayer: 0');
-      out.push('    Properties70:  {');
-      out.push('      P: "DiffuseColor", "Color", "", "A",' + expNum(mt.color[0]) + ',' + expNum(mt.color[1]) + ',' + expNum(mt.color[2]));
-      out.push('      P: "DiffuseFactor", "Number", "", "A",1');
-      out.push('      P: "SpecularColor", "Color", "", "A",0,0,0');
-      out.push('      P: "Shininess", "Number", "", "A",20');
-      out.push('      P: "Opacity", "Number", "", "A",1');
-      out.push('    }');
-      out.push('  }');
+      objKids.push(NB('Material', [PL(mt.id), PS(objRef(mt.name, 'Material')), PS('')], [
+        NB('Version', [PI(102)]),
+        NB('ShadingModel', [PS('Phong')]),
+        NB('MultiLayer', [PI(0)]),
+        NB('Properties70', [], [
+          PNode('DiffuseColor', 'Color', [PD(mt.color[0]), PD(mt.color[1]), PD(mt.color[2])]),
+          PNode('DiffuseFactor', 'Number', [PD(1)]),
+          PNode('SpecularColor', 'Color', [PD(0), PD(0), PD(0)]),
+          PNode('Shininess', 'Number', [PD(20)]),
+          PNode('Opacity', 'Number', [PD(1)])
+        ])
+      ]));
     });
     texsOut.forEach(function (t) {
-      out.push('  Texture: ' + t.id + ', "Texture::' + t.name + '", "" {');
-      out.push('    Type: "TextureVideoClip"');
-      out.push('    Version: 202');
-      out.push('    TextureName: "Texture::' + t.name + '"');
-      out.push('    Media: "Video::' + t.name + '"');
-      out.push('    FileName: "' + t.file + '"');
-      out.push('    RelativeFilename: "' + t.file + '"');
-      out.push('    ModelUVTranslation: 0,0');
-      out.push('    ModelUVScaling: 1,1');
-      out.push('    Texture_Alpha_Source: "None"');
-      out.push('    Cropping: 0,0,0,0');
-      out.push('  }');
+      objKids.push(NB('Texture', [PL(t.id), PS(objRef(t.name, 'Texture')), PS('')], [
+        NB('Type', [PS('TextureVideoClip')]),
+        NB('Version', [PI(202)]),
+        NB('TextureName', [PS(objRef(t.name, 'Texture'))]),
+        NB('Media', [PS(objRef(t.name, 'Video'))]),
+        NB('FileName', [PS(t.file)]),
+        NB('RelativeFilename', [PS(t.file)]),
+        NB('ModelUVTranslation', [PDA([0, 0])]),
+        NB('ModelUVScaling', [PDA([1, 1])])
+      ]));
     });
     vidsOut.forEach(function (vv) {
-      out.push('  Video: ' + vv.id + ', "Video::' + vv.name + '", "Clip" {');
-      out.push('    Type: "Clip"');
-      out.push('    Version: 202');
-      out.push('    UseMipMap: 0');
-      out.push('    Filename: "' + vv.file + '"');
-      out.push('    RelativeFilename: "' + vv.file + '"');
-      out.push('  }');
+      objKids.push(NB('Video', [PL(vv.id), PS(objRef(vv.name, 'Video')), PS('Clip')], [
+        NB('Type', [PS('Clip')]),
+        NB('Version', [PI(202)]),
+        NB('UseMipMap', [PI(0)]),
+        NB('Filename', [PS(vv.file)]),
+        NB('RelativeFilename', [PS(vv.file)])
+      ]));
     });
-    out.push('}');
-    out.push('Connections:  {');
+    /* 形态键三件套：Shape 几何 → BlendShapeChannel → BlendShape 变形器。
+     * Shape 的 Vertices 是**位移**（Blender / three 都把 morph 当相对量再加到基形上），
+     * Indexes 指基形顶点。 */
+    sgOut.forEach(function (sg) {
+      objKids.push(NB('Geometry', [PL(sg.id), PS(objRef(sg.name, 'Geometry')), PS('Shape')], [
+        NB('Version', [PI(100)]),
+        NB('Indexes', [PIA(sg.idx)]),
+        NB('Vertices', [PDA(sg.vals)])
+      ]));
+    });
+    bsOut.forEach(function (b) {
+      objKids.push(NB('Deformer', [PL(b.id), PS(objRef(b.rec.name, 'Deformer')), PS('BlendShape')], [
+        NB('Version', [PI(100)])
+      ]));
+    });
+    chOut.forEach(function (ch) {
+      objKids.push(NB('Deformer', [PL(ch.id), PS(objRef(ch.name, 'SubDeformer')), PS('BlendShapeChannel')], [
+        NB('Version', [PI(100)]),
+        NB('Name', [PS(fbxName(ch.name))]),
+        NB('DeformPercent', [PD(Math.max(0, Math.min(100, ch.weight * 100)))]),
+        NB('FullWeights', [PDA([100])])
+      ]));
+    });
+    rootKids.push(NB('Objects', [], objKids));
+
+    function CN(type, a, b, prop) {
+      var p = [PS(type), PL(a), PL(b)];
+      if (prop) p.push(PS(prop));
+      return NB('C', p);
+    }
+    var connKids = [];
     records.forEach(function (r) {
-      out.push('  C: "OO",' + r.mid + ',0');
-      out.push('  C: "OO",' + r.gid + ',' + r.mid);
+      connKids.push(CN('OO', r.mid, 0));
+      connKids.push(CN('OO', r.gid, r.mid));
     });
     matsOut.forEach(function (mt) {
-      records.forEach(function (r) {
-        if (r.polyMat.indexOf(matsOut.indexOf(mt)) < 0) return;
-        out.push('  C: "OO",' + mt.id + ',' + r.mid);
-      });
+      connKids.push(CN('OO', mt.id, mt.rec.mid));
     });
     texsOut.forEach(function (t) {
-      out.push('  C: "OP",' + t.id + ',' + t.mat + ', "DiffuseColor"');
-      out.push('  C: "OO",' + t.vid + ',' + t.id);
+      connKids.push(CN('OP', t.id, t.mat, 'DiffuseColor'));
+      connKids.push(CN('OO', t.vid, t.id));
     });
-    out.push('}');
-    return out.join('\n') + '\n';
+    /* 形态键连接：变形器挂到**几何**（不是 Model，Blender / three 都按几何读），
+     * 通道挂到变形器，Shape 几何挂到通道 */
+    bsOut.forEach(function (b) { connKids.push(CN('OO', b.id, b.rec.gid)); });
+    chOut.forEach(function (ch) { connKids.push(CN('OO', ch.id, ch.bid)); });
+    sgOut.forEach(function (sg) { connKids.push(CN('OO', sg.id, sg.cid)); });
+    rootKids.push(NB('Connections', [], connKids));
+    rootKids.push(NB('Takes', [], [NB('Current', [PS('')])]));
+
+    return encodeFBXBinary(rootKids);
   }
   function fbxName(s) {
     return String(s == null ? '' : s).replace(/[\r\n"]/g, ' ').trim() || 'Object';
+  }
+
+  /* ---------------- 二进制 FBX 7.4 编码 ----------------
+   * 节点记录：EndOffset(4) + NumProperties(4) + PropertyListLen(4) + NameLen(1) +
+   * Name + 属性 + 子节点（有子节点时末尾补 13 字节空哨兵）；数组长度用 uint32
+   * （7.5 起才是 uint64）。文件头 "Kaydara FBX Binary  \0\x1a\0" + 版本号；
+   * 文件尾 magic + 4 零 + 16 字节对齐 + 版本 + 120 零 + 结束 magic。 */
+  var FBX_TE = new TextEncoder();
+  var FBX_NULL = new Uint8Array(13);
+  var FBX_FOOT = new Uint8Array([
+    0xfa, 0xbc, 0xab, 0x09, 0xd0, 0xc8, 0xd4, 0x66,
+    0xb1, 0x76, 0xfb, 0x83, 0x1c, 0xf7, 0x26, 0x7e
+  ]);
+  /* 文件最后 16 字节是另一段固定 magic（Blender 的写法），不是开头那段 */
+  var FBX_FOOT2 = new Uint8Array([
+    0xf8, 0x5a, 0x8c, 0x6a, 0xde, 0xf5, 0xd9, 0x7e,
+    0xec, 0xe9, 0x0c, 0xe3, 0x75, 0x8f, 0x29, 0x0b
+  ]);
+  /* 数组属性：类型字节 + 元素数(4) + 编码(4) + 数据字节数(4) + 数据。
+   * 超过 128 个元素按 zlib 压缩（编码 1），与 Blender / FBX SDK 的写法一致；
+   * 不压缩（编码 0）虽然合法，但真实文件里几乎不出现，Maya 用的 FBX SDK 在这条
+   * 冷路径上会读不出数据 —— 表现就是「对象列表在、模型看不见」。 */
+  function fbxArrayRaw(p) {
+    var n = p.v.length, i, b, dv;
+    if (p.t === 'i' || p.t === 'f') {
+      b = new Uint8Array(n * 4); dv = new DataView(b.buffer);
+      for (i = 0; i < n; i++) {
+        if (p.t === 'i') dv.setInt32(i * 4, p.v[i] | 0, true);
+        else dv.setFloat32(i * 4, isFinite(p.v[i]) ? p.v[i] : 0, true);
+      }
+      return b;
+    }
+    if (p.t === 'b') {
+      b = new Uint8Array(n);
+      for (i = 0; i < n; i++) b[i] = p.v[i] ? 1 : 0;
+      return b;
+    }
+    b = new Uint8Array(n * 8); dv = new DataView(b.buffer);
+    for (i = 0; i < n; i++) {
+      if (p.t === 'd') dv.setFloat64(i * 8, isFinite(p.v[i]) ? p.v[i] : 0, true);
+      else dv.setBigInt64(i * 8, BigInt(Math.round(p.v[i]) || 0), true);
+    }
+    return b;
+  }
+  function fbxArrayPack(p) {
+    if (p._bl != null) return;
+    var raw = fbxArrayRaw(p);
+    if (raw.length > 128 && global.fflate && typeof global.fflate.zlibSync === 'function') {
+      var cmp = global.fflate.zlibSync(raw, { level: 1 });
+      p._b = cmp; p._enc = 1; p._bl = cmp.length;
+    } else {
+      p._b = raw; p._enc = 0; p._bl = raw.length;
+    }
+  }
+  function fbxPropSize(p) {
+    if (p.t === 'S') {
+      if (!p._b) p._b = FBX_TE.encode(String(p.v));
+      return 5 + p._b.length;
+    }
+    switch (p.t) {
+      case 'I': case 'F': return 5;
+      case 'L': case 'D': return 9;
+      case 'C': return 2;
+      case 'R': return 5 + p.v.length;
+      case 'i': case 'f': case 'd': case 'l': case 'b':
+        fbxArrayPack(p);
+        return 13 + p._bl;
+    }
+    return 0;
+  }
+  function fbxPropBytes(p) {
+    var b, dv, i, n = p.v ? p.v.length : 0;
+    if (p.t === 'S') {
+      var s = p._b || FBX_TE.encode(String(p.v));
+      b = new Uint8Array(5 + s.length);
+      b[0] = 0x53;
+      new DataView(b.buffer).setUint32(1, s.length, true);
+      b.set(s, 5);
+      return b;
+    }
+    if (p.t === 'R') {
+      b = new Uint8Array(5 + p.v.length);
+      b[0] = 0x52;
+      new DataView(b.buffer).setUint32(1, p.v.length, true);
+      b.set(p.v, 5);
+      return b;
+    }
+    if (p.t === 'I' || p.t === 'F') {
+      b = new Uint8Array(5);
+      dv = new DataView(b.buffer);
+      b[0] = p.t === 'I' ? 0x49 : 0x46;
+      if (p.t === 'I') dv.setInt32(1, p.v | 0, true);
+      else dv.setFloat32(1, isFinite(p.v) ? p.v : 0, true);
+      return b;
+    }
+    if (p.t === 'L' || p.t === 'D') {
+      b = new Uint8Array(9);
+      dv = new DataView(b.buffer);
+      b[0] = p.t === 'L' ? 0x4c : 0x44;
+      if (p.t === 'L') dv.setBigInt64(1, BigInt(Math.round(p.v) || 0), true);
+      else dv.setFloat64(1, isFinite(p.v) ? p.v : 0, true);
+      return b;
+    }
+    if (p.t === 'C') return new Uint8Array([0x43, p.v ? 1 : 0]);
+    fbxArrayPack(p);
+    b = new Uint8Array(13 + p._bl);
+    dv = new DataView(b.buffer);
+    b[0] = p.t.charCodeAt(0);
+    dv.setUint32(1, n, true);       /* 元素数 */
+    dv.setUint32(5, p._enc, true);  /* 编码：0 = 原样，1 = zlib 压缩 */
+    dv.setUint32(9, p._bl, true);   /* 数据字节数 */
+    b.set(p._b, 13);
+    return b;
+  }
+  /* 节点大小：13 字节头 + 名字 + 属性。有子节点时在最后一个子节点之后补 13 字节空哨兵；
+   * 叶子节点（有属性、无子节点）**不写哨兵** —— Blender 与 three 都靠
+   * 「读完属性后 offset 是否已到 EndOffset」来判断这是不是叶子。 */
+  function fbxNodeSize(n, isLast) {
+    if (!n._nb) n._nb = FBX_TE.encode(n.n);
+    var pl = 0;
+    for (var i = 0; i < n.p.length; i++) pl += fbxPropSize(n.p[i]);
+    n._pl = pl;
+    var total = 13 + n._nb.length + pl;
+    if (n.c.length) {
+      for (var j = 0; j < n.c.length; j++) total += fbxNodeSize(n.c[j], j === n.c.length - 1);
+      total += 13;
+    } else if (!n.p.length && !isLast) {
+      total += 13;
+    }
+    n._size = total;
+    return n._size;
+  }
+  function fbxEmit(n, start, chunks, isLast) {
+    var head = new Uint8Array(13 + n._nb.length);
+    var dv = new DataView(head.buffer);
+    dv.setUint32(0, start + n._size, true);
+    dv.setUint32(4, n.p.length, true);
+    dv.setUint32(8, n._pl, true);
+    dv.setUint8(12, n._nb.length);
+    head.set(n._nb, 13);
+    chunks.push(head);
+    for (var i = 0; i < n.p.length; i++) chunks.push(fbxPropBytes(n.p[i]));
+    var off = start + 13 + n._nb.length + n._pl;
+    for (var j = 0; j < n.c.length; j++) {
+      fbxEmit(n.c[j], off, chunks, j === n.c.length - 1);
+      off += n.c[j]._size;
+    }
+    if (n.c.length || (!n.p.length && !isLast)) chunks.push(FBX_NULL);
+  }
+  function encodeFBXBinary(nodes) {
+    var head = new Uint8Array(27);
+    var magic = 'Kaydara FBX Binary  \u0000\u001a\u0000';
+    for (var i = 0; i < magic.length; i++) head[i] = magic.charCodeAt(i);
+    new DataView(head.buffer).setUint32(23, 7400, true);
+    var chunks = [head], pos = 27;
+    /* 与 Blender 的 _calc_offsets_children 一致：**容器总是带 13 字节空哨兵**，
+     * 只有「无属性的叶子且不是最后一个」才省略。顶层最后一个节点也按 isLast=false 写，
+     * 因此文件末尾是「容器的哨兵 + 顶层哨兵」两个 13 字节块。 */
+    nodes.forEach(function (n) { fbxNodeSize(n, false); });
+    nodes.forEach(function (n) { fbxEmit(n, pos, chunks, false); pos += n._size; });
+    chunks.push(FBX_NULL);
+    pos += 13;
+    /* 文件尾：magic(16) + 4 个 0 + 补齐到 16 字节（若已对齐则补满 16）+ 版本(4) +
+     * 120 个 0 + 结束 magic(16)。 */
+    chunks.push(FBX_FOOT);
+    chunks.push(new Uint8Array(4));
+    pos += 20;
+    var pad = ((pos + 15) & ~15) - pos;
+    if (pad === 0) pad = 16;
+    chunks.push(new Uint8Array(pad));
+    var tail = new Uint8Array(4 + 120 + 16);
+    new DataView(tail.buffer).setUint32(0, 7400, true);
+    tail.set(FBX_FOOT2, 4 + 120);
+    chunks.push(tail);
+    var total = 0;
+    chunks.forEach(function (c) { total += c.length; });
+    var out = new Uint8Array(total), o = 0;
+    chunks.forEach(function (c) { out.set(c, o); o += c.length; });
+    return out;
   }
 
   /* ---------------- 压缩包 ----------------
@@ -13347,19 +13809,6 @@
       bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
     }
     return 'data:' + mime + ';base64,' + btoa(bin);
-  }
-  function exportTextureFiles() {
-    var files = [], has = [];
-    for (var i = 0; i < GLB_MAPS.length; i++) {
-      var tex = GLB_MAPS[i];
-      var cv = tex && tex.image;
-      if (!cv || typeof cv.toDataURL !== 'function') { has.push(false); continue; }
-      try {
-        files.push({ name: 'textures/tex_' + i + '.png', bytes: dataURLBytes(cv.toDataURL('image/png')) });
-        has.push(true);
-      } catch (e) { has.push(false); }
-    }
-    return { files: files, has: has };
   }
   function makeZip(files) {
     var F = global.fflate;
@@ -13453,13 +13902,14 @@
         };
       }
       if (format === 'fbxz') {
-        var ft = exportTextureFiles();
-        var fbxText = exportFBXText(root, ft.has);
-        var fbxFiles = [{ name: base + '.fbx', bytes: textBytes(fbxText) }].concat(ft.files);
+        /* 与 OBJ 包同一份材质清单：节点 / 组件贴图一起进包，材质按对象 × 槽区分。
+         * FBX 必须是二进制：Blender 4/5 明确拒绝 ASCII FBX，导入后场景是空的。 */
+        var fplan = collectExportMaterials(root, true);
+        var fbxBytes = exportFBXBinary(root, fplan);
+        var fbxFiles = [{ name: base + '.fbx', bytes: fbxBytes }].concat(fplan.textures);
         return {
           bytes: makeZip(fbxFiles), mime: EXPORT_FORMATS.fbxz.mime,
-          files: fbxFiles.map(function (f) { return f.name; }),
-          texts: { fbx: fbxText }
+          files: fbxFiles.map(function (f) { return f.name; })
         };
       }
       return { buffer: await exportGLB(root), mime: EXPORT_FORMATS.glb.mime };
@@ -13494,7 +13944,7 @@
       '<input id="mdExpName" type="text" value="' + esc(st.doc.name || 'model') + '"></label>',
       '<button type="button" class="md-wide md-prim-go" data-md-act="export-go">导出到电脑</button>',
       '<div class="md-note" id="mdExpDesc">' + esc(EXPORT_FORMATS[st.expFmt].desc) +
-      '<br><b>GLB / GLTF</b> 带内嵌材质贴图；<b>OBJ 包 / FBX 包</b> 把模型和 textures/ 里的 PNG 一起打包，解压后直接打开模型文件；<b>OBJ / STL</b> 单文件只写几何。OBJ 包保留四边面与对象分组，节点 / 组件贴图也会一起导出；OBJ 格式没有形态键，会另存 .shapes.json。网页版会走浏览器下载。</div>',
+      '<br><b>GLB / GLTF</b> 带内嵌材质贴图；<b>OBJ 包 / FBX 包</b> 把模型和 textures/ 里的 PNG 一起打包，解压后直接打开模型文件；<b>OBJ / STL</b> 单文件只写几何。OBJ 包保留四边面与对象分组，节点 / 组件贴图也会一起导出；OBJ 格式没有形态键，会另存 .shapes.json。FBX 包把形态键写成 BlendShape。网页版会走浏览器下载。</div>',
       '</div></div>'
     ].join(''), 'export');
     return true;
@@ -13539,7 +13989,7 @@
       /* OBJ 格式没有形态键字段：数据另存在 <name>.shapes.json 里，这里明说一句，
        * 否则用户只会看到「形态键没了」。 */
       setStatus('已导出到电脑：' + r.path + (data.shapeKeys
-        ? '（OBJ 不支持形态键，已写入 ' + name + '.shapes.json；要可编辑形态键请导出 GLB）' : ''));
+        ? '（OBJ 不支持形态键，已写入 ' + name + '.shapes.json；要可编辑形态键请导出 GLB / FBX）' : ''));
       closeOverlay();
       return { ok: true, path: r.path, bytes: r.bytes };
     } catch (e) {
@@ -13653,6 +14103,14 @@
     undo: undo, redo: redo, snap: snap, pushHistory: pushHistory,
     paintAll: paintAll, paintSelection: paintSelection, applyShading: applyShading,
     syncSelectionDoc: syncSelectionDoc, islandFacesOf: islandFacesOf,
+    /* UV 底图要跟「视口里真正显示的那张」对齐：节点级 AI 贴图 / 组件表面 /
+     * 只挂 material.map 的老资产都不在图层栈里，光看 MIX 会把它们当成无纹理 */
+    liveSlotImage: liveSlotImage,
+    /* 材质图层栈：当前槽 / 只读层描述 / 单层预览都与材质页同一份状态，UV 不复制配置 */
+    mix: MIX,
+    setSlot: function (slot) { if (MIX) MIX.selectSlot(slot); },
+    /* 按槽生成 UV 覆盖遮罩（白 = 采样区），P1 的遮罩编辑直接复用这条口径 */
+    uvMask: uvMaskCanvas,
     /* UV 窗口「图像 → 投射烘焙」跳转：函数声明提升，这里拿得到后面的 openProjBake */
     openProjBake: openProjBake,
     /* UV 编辑器直接改 st.mesh.uvs：有修改器时 st.mesh 是求值结果，必须挡在门外 */
@@ -14010,6 +14468,12 @@
         uvMap: !!(st.uv.open && st.uv.mapImg),
         uvMapName: st.uv.open ? st.uv.mapName : '',
         uvMapOn: !!(st.uv.open && st.uv.mapOn && st.uv.mapImg),
+        /* 材质层栈适配：当前槽 / 其它槽显隐 / 只读预览口径 / 图层面板行 */
+        uvSlot: st.uv.open ? (st.uv.slot >= 0 ? st.uv.slot : (MIX ? MIX.currentSlot() : 0)) : -1,
+        uvShowOther: !!st.uv.showOther,
+        uvPreview: st.uv.preview || 'all',
+        uvLayerRows: (st.uv.open && MIX) ? MIX.layersOf(st.uv.slot >= 0 ? st.uv.slot : MIX.currentSlot())
+          .map(function (r) { return { kind: r.kind, id: r.id, name: r.name, visible: !!r.visible }; }) : [],
         uvScale: st.uv.open ? st.uv.scale : 0,
         uvView: { cu: st.uv.cu, cv: st.uv.cv, scale: st.uv.scale },
         /* 右侧工具箱形态 + 两块内容的独立开关 + 绘画笔刷（探针用它断言状态，不点 UI 也能读） */
@@ -14048,6 +14512,13 @@
         ruler: st.uv.ruler,
         snap: st.uv.snap,
         tex: st.uv.tex,
+        slot: st.uv.open ? (st.uv.slot >= 0 ? st.uv.slot : (MIX ? MIX.currentSlot() : 0)) : -1,
+        showOther: !!st.uv.showOther,
+        preview: st.uv.preview || 'all',
+        layers: (st.uv.open && MIX)
+          ? MIX.layersOf(st.uv.slot >= 0 ? st.uv.slot : MIX.currentSlot())
+            .map(function (r) { return { kind: r.kind, id: r.id, name: r.name, visible: !!r.visible }; })
+          : [],
         image: st.uv.imgName || '',
         seams: st.mesh ? SeedModel.Mesh.seamCount(st.mesh) : 0,
         corners: st.uv.corners.slice(),

@@ -281,7 +281,10 @@ function writePNG(file, w, h, rgb) {
         const u8 = new Uint8Array(bin.length);
         for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
         const un = window.fflate.unzipSync(u8, {});
-        out[f] = { files: Object.keys(un), mtl: d.texts.mtl || '', fbx: d.texts.fbx || '' };
+        /* FBX 是二进制：字符串属性仍是明文，按 UTF-8 解出来找 TextureVideoClip / 贴图路径 */
+        const fbxKey = Object.keys(un).find(k => /\.fbx$/i.test(k));
+        const fbxTxt = fbxKey ? new TextDecoder('utf-8').decode(un[fbxKey]) : '';
+        out[f] = { files: Object.keys(un), mtl: (d.texts && d.texts.mtl) || '', fbx: fbxTxt };
       }
       return out;
     });
@@ -454,21 +457,38 @@ function writePNG(file, w, h, rgb) {
       viewPaintExit.bar === false && viewPaintExit.rows === 1 && /遮罩/.test(viewPaintExit.mask),
       JSON.stringify(viewPaintExit));
 
-    /* 烘焙：图层清空、底层变烘焙贴图 */
+    /* 烘焙 = 合并图层：可见混合层合成成一张「合并贴图」放在列表里，
+     * 不能像以前那样把图层清空（用户看到的就是「图层凭空消失」）。 */
+    const beforeBake = await page.evaluate(() => {
+      const d = window.modelDesk.__debug();
+      let px = null;
+      try {
+        const cv = d.mix && d.mix.composedCanvas(0);
+        if (cv && cv.getContext) px = Array.from(cv.getContext('2d').getImageData(cv.width >> 1, cv.height >> 1, 1, 1).data);
+      } catch (e) { px = null; }
+      return { rows: document.querySelectorAll('#mdMixBox .md-mix-row').length, px };
+    });
     await page.evaluate(() => {
       const b = Array.from(document.querySelectorAll('#mdMixBox button')).find(x => x.textContent === '烘焙');
       if (b) b.click();
     });
     await page.waitForTimeout(800);
     const baked = await page.evaluate(() => {
-      const chip = document.querySelector('#mdMixBox .md-mix-chip');
-      return {
-        chip: chip ? chip.textContent : '',
-        rows: document.querySelectorAll('#mdMixBox .md-mix-row').length
-      };
+      const d = window.modelDesk.__debug();
+      const rows = Array.from(document.querySelectorAll('#mdMixBox .md-mix-row'));
+      const nm = rows[0] && rows[0].querySelector('.md-mix-name');
+      let px = null;
+      try {
+        const cv = d.mix && d.mix.composedCanvas(0);
+        if (cv && cv.getContext) px = Array.from(cv.getContext('2d').getImageData(cv.width >> 1, cv.height >> 1, 1, 1).data);
+      } catch (e) { px = null; }
+      return { rows: rows.length, name: nm ? nm.textContent : '', px };
     });
-    check('烘焙后图层清空且底层显示烘焙贴图',
-      baked.rows === 0 && /烘焙/.test(baked.chip), JSON.stringify(baked));
+    const bakeSame = !!beforeBake.px && !!baked.px &&
+      beforeBake.px.every((v, i) => Math.abs(v - baked.px[i]) <= 8);
+    check('烘焙后合并为 1 个「合并贴图」层，且最终效果不变',
+      baked.rows === 1 && /合并/.test(baked.name) && bakeSame,
+      JSON.stringify({ beforeBake, baked, bakeSame }));
 
     /* 撤销：烘焙 → 遮罩 → 比例 → 加层（共 4 步） */
     for (let i = 0; i < 4; i++) {

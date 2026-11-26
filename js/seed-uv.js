@@ -705,6 +705,113 @@
     return layoutIslands(mesh, list, opts.gap == null ? 0.02 : opts.gap);
   }
 
+  /* 重排（装箱 + 等比铺满）：让同一对象的全部岛尽量铺满 0–1。
+   * 两种候选按「岛能被放多大」择优，保证不把已经很好的 UV 排布改坏：
+   *   - scale：保持原排布，只做整体等比缩放 + 平移铺满；
+   *   - pack ：货架装箱（按高度降序），去掉岛间大空隙后再整体放大。
+   * 两者都对所有岛用同一倍率，纹理密度一致；倍率基准都是原 UV，倍率越大
+   * = 岛在贴图上占的面积越大 = 空间利用越好。很多导入模型本来就是紧凑 atlas，
+   * 硬装箱会把细长岛排成很多半空的行，所以装箱不占优时保留原排布。
+   * faceIds 为空 = 整个网格的全部岛。只传部分面时，其余岛保持原位，
+   * 整体缩小时可能被压到 —— 命令层默认传全部岛。 */
+  function repack(mesh, opts) {
+    if (!mesh) return null;
+    opts = opts || {};
+    /* 紧凑留缝：0.002 ≈ 2px@1024 / 4px@2048，比「排布 UV」的 2% 小得多，
+     * 否则几百个小岛时光是缝就把贴图吃掉一半。 */
+    var gap = opts.gap == null ? 0.002 : Math.max(0, opts.gap);
+    if (!(gap < 0.5)) gap = 0.002;
+    var list = islands(mesh, opts.faceIds);
+    if (!list.length) return null;
+    var items = [], maxDim = 1e-6, sumArea = 0;
+    var u0 = Infinity, v0 = Infinity, u1 = -Infinity, v1 = -Infinity;
+    for (var i = 0; i < list.length; i++) {
+      var b = list[i].bounds || boundsOf(mesh, list[i].corners);
+      var w = Math.max(b.w, 1e-6), h = Math.max(b.h, 1e-6);
+      items.push({ isl: list[i], b: b, w: w, h: h });
+      if (w > maxDim) maxDim = w;
+      if (h > maxDim) maxDim = h;
+      sumArea += w * h;
+      if (b.u0 < u0) u0 = b.u0;
+      if (b.v0 < v0) v0 = b.v0;
+      if (b.u0 + b.w > u1) u1 = b.u0 + b.w;
+      if (b.v0 + b.h > v1) v1 = b.v0 + b.h;
+    }
+    var avail = Math.max(1e-6, 1 - gap * 2);
+    /* 候选 A：原排布直接等比铺满 */
+    var sFill = avail / Math.max(u1 - u0, v1 - v0, 1e-9);
+
+    /* 候选 B：货架装箱的最大倍率。
+     * 倍率上界：单个岛必须装得进一行；面积再给一个粗上限，避免二分从荒谬值开始。 */
+    var hi = avail / maxDim;
+    var byArea = Math.sqrt((avail * avail) / Math.max(sumArea, 1e-9));
+    if (byArea > 0 && byArea < hi) hi = byArea;
+    if (!(hi > 1e-9)) hi = 1;
+
+    /* 只算布局、不写坐标：s = 全部岛共用的统一倍率。
+     * 货架装法：按高度降序，从左到右摆，摆不下换行；右 / 下都留 gap。 */
+    function place(s) {
+      var order = items.slice().sort(function (a, b2) {
+        return (b2.h - a.h) || (a.w - b2.w);
+      });
+      var x = gap, y = gap, rowH = 0, maxX = 0, maxY = 0, out = [];
+      for (var k = 0; k < order.length; k++) {
+        var it = order[k], w = it.w * s, h = it.h * s;
+        if (x + w > 1 - gap + 1e-9) {
+          x = gap; y += rowH + gap; rowH = 0;
+        }
+        out.push({ it: it, x: x, y: y });
+        var right = x + w;
+        if (right > maxX) maxX = right;
+        if (y + h > maxY) maxY = y + h;
+        x = right + gap;
+        if (h > rowH) rowH = h;
+      }
+      return { out: out, maxX: maxX, maxY: maxY };
+    }
+
+    var lo = 0, best = null;
+    for (var itr = 0; itr < 32; itr++) {
+      var mid = (lo + hi) / 2;
+      if (!(mid > 1e-9)) break;
+      var lay = place(mid);
+      if (lay.maxX <= 1 - gap + 1e-6 && lay.maxY <= 1 - gap + 1e-6) {
+        lo = mid; best = lay;
+      } else {
+        hi = mid;
+      }
+      if (hi - lo < 1e-7) break;
+    }
+    var sPack = (best && lo > 1e-9) ? lo : 0;
+
+    if (sPack <= sFill) {
+      /* 原排布已经够紧凑：只做整体等比缩放 + 平移（保持岛间相对位置）。
+       * 必须用全局包围盒原点，不能按每个岛自己的原点，否则岛会全部叠到角落。 */
+      var kFill = sFill;
+      for (var a = 0; a < items.length; a++) {
+        var cs0 = items[a].isl.corners;
+        for (var c0 = 0; c0 < cs0.length; c0++) {
+          var cc0 = cs0[c0];
+          mesh.uvs[cc0 * 2] = gap + (mesh.uvs[cc0 * 2] - u0) * kFill;
+          mesh.uvs[cc0 * 2 + 1] = gap + (mesh.uvs[cc0 * 2 + 1] - v0) * kFill;
+        }
+      }
+      return { count: items.length, mode: 'scale', scale: sFill,
+        maxX: gap + (u1 - u0) * kFill, maxY: gap + (v1 - v0) * kFill };
+    }
+
+    var s = sPack, lay2 = place(s);
+    for (var q = 0; q < lay2.out.length; q++) {
+      var rec = lay2.out[q], isl = rec.it.isl, bb = rec.it.b, cs = isl.corners;
+      for (var c = 0; c < cs.length; c++) {
+        var cc = cs[c];
+        mesh.uvs[cc * 2] = rec.x + (mesh.uvs[cc * 2] - bb.u0) * s;
+        mesh.uvs[cc * 2 + 1] = rec.y + (mesh.uvs[cc * 2 + 1] - bb.v0) * s;
+      }
+    }
+    return { count: items.length, mode: 'pack', scale: s, maxX: lay2.maxX, maxY: lay2.maxY };
+  }
+
   /* 统一尺寸：每个岛缩放到同样的最长边（默认 0.35） */
   function normalizeIslands(mesh, faceIds, size) {
     var list = islands(mesh, faceIds);
@@ -754,6 +861,7 @@
     unwrap: unwrap,
     layoutIslands: layoutIslands,
     pack: pack,
+    repack: repack,
     normalizeIslands: normalizeIslands
   };
 })(window);

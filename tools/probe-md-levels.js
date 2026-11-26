@@ -205,6 +205,253 @@ const check = (ok, name, extra) => {
   check(lvExp.seedNodeCount === 1 && lvExp.seedLvCount === 1 && lvExp.seedLvName === '导出关',
     '③c 单关 seedModel 只带该关节点与该关 levels（' + lvExp.seedNodeCount + ' 节点 / levels=' + lvExp.seedLvName + '）');
 
+  step('T3.5 begin');
+  /* ---------- ③.5 保存关卡到资产库 + 内容浏览器筛 / 置于 ---------- */
+  const savedLv = await page.evaluate(async () => {
+    const S = SeedModel.Scene;
+    const doc = window.modelDesk.getDocument();
+    const lv = S.levelsOf(doc).filter((x) => x.name === '导出关')[0];
+    const puts = [];
+    const listing = [];
+    const waitFor = async (fn, ms) => {
+      const t0 = Date.now();
+      while (Date.now() - t0 < (ms || 2000)) {
+        if (fn()) return true;
+        await new Promise((r) => setTimeout(r, 30));
+      }
+      return false;
+    };
+    /* 模拟桌面资产桥：入库内容记下来，列表里同时放一个普通模型和一个关卡 */
+    window.openagiDesktop = {
+      assetPut: async (o) => {
+        puts.push(o);
+        listing.length = 0;
+        listing.push({
+          id: o.id, kind: o.kind, ext: o.ext, name: o.name,
+          updated: Date.now(), size: 900,
+          level: o.meta.level, levelName: o.meta.levelName, nodeCount: o.meta.nodeCount
+        });
+        return { ok: true, asset: { id: o.id, kind: o.kind, ext: o.ext, name: o.name } };
+      },
+      assetList: async () => ({
+        assets: [{ id: 'model-x', kind: 'model', ext: 'glb', name: '普通模型.glb', updated: 1, size: 500 }].concat(listing)
+      }),
+      assetRead: async () => ({ ok: true, dataURL: puts[0] ? puts[0].data : '' })
+    };
+    const first = await window.modelDesk.saveLevel(lv.id);
+    const assetId = lv.assetId;
+    const again = await window.modelDesk.saveLevel(lv.id);
+    /* 打开内容浏览器（保存关卡会自动展开到「关卡」筛，先切回「全部」再数） */
+    document.querySelector('[data-md-dock="refresh"]').click();
+    document.querySelector('[data-md-cbf="all"]').click();
+    await waitFor(() => document.querySelectorAll('#mdDockBody .md-cb-card').length >= 2);
+    const cardsAll = document.querySelectorAll('#mdDockBody .md-cb-card').length;
+    const levelCard = document.querySelector('#mdDockBody .md-cb-card.md-cb-level');
+    const levelBadge = levelCard ? levelCard.querySelector('.md-cb-kind') : null;
+    /* 类型筛选：关卡 / 模型 / 全部 */
+    document.querySelector('[data-md-cbf="level"]').click();
+    await new Promise((r) => setTimeout(r, 40));
+    const cardsLevel = document.querySelectorAll('#mdDockBody .md-cb-card').length;
+    document.querySelector('[data-md-cbf="model"]').click();
+    await new Promise((r) => setTimeout(r, 40));
+    const cardsModel = document.querySelectorAll('#mdDockBody .md-cb-card').length;
+    /* 名称搜索（先切回「全部」，否则模型筛会挡住关卡资产） */
+    document.querySelector('[data-md-cbf="all"]').click();
+    const si = document.getElementById('mdDockSearch');
+    si.value = '导出关';
+    si.dispatchEvent(new Event('input', { bubbles: true }));
+    await new Promise((r) => setTimeout(r, 40));
+    const cardsSearch = document.querySelectorAll('#mdDockBody .md-cb-card').length;
+    si.value = '';
+    si.dispatchEvent(new Event('input', { bubbles: true }));
+    document.querySelector('[data-md-cbf="level"]').click();
+    await new Promise((r) => setTimeout(r, 40));
+    /* 置于关卡：应追加 1 个对象，并归入「导出关 2」（同名自动加序号） */
+    const beforeNodes = doc.nodes.length;
+    const beforeLevels = S.levelsOf(doc).length;
+    const placeBtn = document.querySelector('#mdDockBody [data-md-cb-place]');
+    if (placeBtn) placeBtn.click();
+    await waitFor(() => doc.nodes.length === beforeNodes + 1, 4000);
+    const afterNodes = doc.nodes.length;
+    const afterLevels = S.levelsOf(doc).length;
+    const placedLv = S.levelsOf(doc).filter((x) => /^导出关 2$/.test(x.name))[0];
+    const placedLvNodes = placedLv ? placedLv.nodes.length : -1;
+    const placedNodeLevel = afterNodes > beforeNodes
+      ? S.nodeLevelId(doc, doc.nodes[doc.nodes.length - 1].id) : '';
+    /* 处置完撤销，后面的测试用干净的文档 */
+    window.modelDesk.undo();
+    await new Promise((r) => setTimeout(r, 60));
+    const undoneNodes = doc.nodes.length;
+    const undoneLevels = S.levelsOf(doc).length;
+    /* 保存内容本身的校验：extras 里关卡只含 1 个对象，assetId 与关卡上记的一致 */
+    let inGlb = null;
+    try {
+      const raw = SeedGLB.readSeedModel(SeedGLB.fromDataURL(puts[0].data));
+      inGlb = {
+        nodes: (raw.nodes || []).length,
+        levels: (raw.levels || []).length,
+        assetId: raw.levels && raw.levels[0] ? raw.levels[0].assetId : '',
+        name: raw.name || ''
+      };
+    } catch (e) { inGlb = { err: String(e && e.message || e) }; }
+    return {
+      firstOk: !!first.ok, againOk: !!again.ok,
+      sameId: puts[0] && puts[1] && puts[0].id === puts[1].id,
+      assetIdKept: assetId && lv.assetId === assetId,
+      put: puts[0] ? {
+        kind: puts[0].kind, ext: puts[0].ext, name: puts[0].name,
+        source: puts[0].source, meta: puts[0].meta
+      } : null,
+      inGlb, cardsAll,
+      hasLevelCard: !!levelCard,
+      badge: levelBadge ? levelBadge.textContent : '',
+      cardsLevel, cardsModel, cardsSearch,
+      added: afterNodes - beforeNodes,
+      levelsBefore: beforeLevels, levelsAfter: afterLevels,
+      placedLvNodes, placedNodeLevel,
+      undoneNodes, undoneLevels, beforeNodes
+    };
+  });
+  check(savedLv.firstOk && savedLv.againOk && savedLv.sameId && savedLv.assetIdKept,
+    '③.5a 保存关卡进资产库：重复保存覆盖同一份（id 不变）', JSON.stringify({
+      id: savedLv.put && savedLv.put.name, same: savedLv.sameId, kept: savedLv.assetIdKept
+    }));
+  check(savedLv.put && savedLv.put.kind === 'model' && savedLv.put.ext === 'glb' &&
+    /_导出关\.glb$/.test(savedLv.put.name || '') &&
+    savedLv.put.source === 'modeldesk-level' &&
+    savedLv.put.meta && savedLv.put.meta.level === 1 &&
+    savedLv.put.meta.levelName === '导出关' && savedLv.put.meta.nodeCount === 1,
+    '③.5b 关卡资产打标 level / levelName / sceneId / nodeCount', JSON.stringify(savedLv.put && savedLv.put.meta));
+  check(savedLv.inGlb && !savedLv.inGlb.err && savedLv.inGlb.nodes === 1 &&
+    savedLv.inGlb.levels === 1 && !!savedLv.inGlb.assetId,
+    '③.5c 关卡 GLB 的 extras 只含该关对象，并带回关卡 assetId', JSON.stringify(savedLv.inGlb));
+  check(savedLv.cardsAll === 2 && savedLv.hasLevelCard && /关卡/.test(savedLv.badge),
+    '③.5d 内容浏览器混列模型与关卡，关卡卡片带「关卡」徽标', JSON.stringify({
+      all: savedLv.cardsAll, badge: savedLv.badge
+    }));
+  check(savedLv.cardsLevel === 1 && savedLv.cardsModel === 1 && savedLv.cardsSearch === 1,
+    '③.5e 内容浏览器按类型 / 名称筛选正确', JSON.stringify({
+      level: savedLv.cardsLevel, model: savedLv.cardsModel, search: savedLv.cardsSearch
+    }));
+  check(savedLv.added === 1 && savedLv.levelsAfter === savedLv.levelsBefore + 1 &&
+    savedLv.placedLvNodes === 1 && !!savedLv.placedNodeLevel,
+    '③.5f 置入关卡：对象追加并归入新关卡（同名自动编号）', JSON.stringify({
+      added: savedLv.added, levels: savedLv.levelsBefore + '→' + savedLv.levelsAfter,
+      lvNodes: savedLv.placedLvNodes
+    }));
+  check(savedLv.undoneNodes === savedLv.beforeNodes && savedLv.undoneLevels === savedLv.levelsBefore,
+    '③.5g 置入关卡整条可撤销（对象与关卡一起回退）', JSON.stringify({
+      nodes: savedLv.undoneNodes, levels: savedLv.undoneLevels
+    }));
+
+  step('T3.6 begin');
+  /* ---------- ③.6 文件菜单 → 保存关卡 ---------- */
+  const menuSave = await page.evaluate(async () => {
+    const S = SeedModel.Scene;
+    const doc = window.modelDesk.getDocument();
+    const lv = S.levelsOf(doc).filter((x) => x.name === '导出关')[0];
+    /* 关卡面板选中这一关 = 设为目标关 */
+    document.querySelector('[data-md-otab="levels"]').click();
+    await new Promise((r) => setTimeout(r, 60));
+    const pick = document.querySelector('[data-md-lv="pick"][data-md-lvid="' + lv.id + '"]');
+    if (pick) pick.click();
+    await new Promise((r) => setTimeout(r, 60));
+    /* 记录菜单触发的入库内容 */
+    window.__menuPuts = [];
+    window.openagiDesktop.assetPut = async (o) => {
+      window.__menuPuts.push(o);
+      return { ok: true, asset: { id: o.id, kind: o.kind, ext: o.ext, name: o.name } };
+    };
+    /* 文件 → 保存关卡 */
+    const fileBtn = Array.from(document.querySelectorAll('.md-mitem[data-md-menu]'))
+      .find((b) => b.textContent.trim() === '文件');
+    fileBtn.click();
+    const drop = document.querySelector('.md-drop:not([hidden])');
+    const labels = drop ? Array.from(drop.querySelectorAll('.md-mi span')).map((x) => x.textContent.trim()) : [];
+    const span = drop ? Array.from(drop.querySelectorAll('.md-mi span'))
+      .find((x) => x.textContent.trim() === '保存关卡') : null;
+    const item = span ? span.closest('.md-mi') : null;
+    if (item) item.click(); else document.body.click();
+    const t0 = Date.now();
+    while (Date.now() - t0 < 3000 && !window.__menuPuts.length) {
+      await new Promise((r) => setTimeout(r, 40));
+    }
+    const put = window.__menuPuts[0] || null;
+    return {
+      labels, hasItem: !!item,
+      order: labels.indexOf('保存 GLB') >= 0 && labels.indexOf('保存 GLB') < labels.indexOf('保存关卡') &&
+        labels.indexOf('保存关卡') < labels.indexOf('导出到电脑…'),
+      put: put ? { name: put.name, level: put.meta && put.meta.level, levelName: put.meta && put.meta.levelName } : null,
+      status: window.modelDesk.getState().status
+    };
+  });
+  check(menuSave.hasItem && menuSave.order,
+    '文件菜单：保存关卡排在保存 GLB 与导出到电脑之间', JSON.stringify(menuSave.labels));
+  check(!!menuSave.put && menuSave.put.level === 1 && menuSave.put.levelName === '导出关' &&
+    /_导出关\.glb$/.test(menuSave.put.name || '') && /已保存关卡/.test(menuSave.status || ''),
+    '文件 → 保存关卡：把目标关写入资产库', JSON.stringify({
+      put: menuSave.put, status: menuSave.status
+    }));
+
+  step('T3.7 begin');
+  /* ---------- ③.7 主关卡（整个场景）另存为关卡资产 ---------- */
+  const sceneLevel = await page.evaluate(async () => {
+    const waitFor = async (fn, ms) => {
+      const t0 = Date.now();
+      while (Date.now() - t0 < (ms || 2500)) {
+        if (fn()) return true;
+        await new Promise((r) => setTimeout(r, 30));
+      }
+      return false;
+    };
+    const doc = window.modelDesk.getDocument();
+    const puts = [];
+    const ids = [];
+    window.openagiDesktop.assetPut = async (o) => {
+      ids.push(o.id);
+      if (!puts.length) puts.push(o);
+      return { ok: true, asset: { id: o.id, kind: o.kind, ext: o.ext, name: o.name } };
+    };
+    /* 列表里同时有一个普通模型、一个子关卡、以及这次另存的场景关卡 */
+    window.openagiDesktop.assetList = async () => ({
+      assets: [
+        { id: 'model-x', kind: 'model', ext: 'glb', name: '普通模型.glb', updated: 1, size: 500 },
+        { id: 'lv-1', kind: 'model', ext: 'glb', name: '场景_导出关.glb', level: 1, levelName: '导出关', nodeCount: 1, updated: 2, size: 600 },
+        { id: 'scene-lvl', kind: 'model', ext: 'glb', name: '场景_关卡.glb', level: 1, levelName: '场景', nodeCount: 3, updated: 3, size: 900 }
+      ]
+    });
+    const first = await window.modelDesk.save({ asLevel: true });
+    const second = await window.modelDesk.save({ asLevel: true });
+    await waitFor(() => document.querySelectorAll('#mdDockBody .md-cb-card.md-cb-level').length >= 2, 3000);
+    const put = puts[0] || null;
+    const levelCards = document.querySelectorAll('#mdDockBody .md-cb-card.md-cb-level').length;
+    const filterOn = document.querySelector('[data-md-cbf="level"]').classList.contains('on');
+    return {
+      ok: !!first.ok && !!second.ok,
+      stableId: ids.length === 2 && ids[0] === ids[1],
+      put: put ? {
+        id: put.id, name: put.name, source: put.source,
+        level: put.meta && put.meta.level, levelName: put.meta && put.meta.levelName,
+        sceneId: put.meta && put.meta.sceneId, nodeCount: put.meta && put.meta.nodeCount
+      } : null,
+      docName: doc.name,
+      nodes: window.SeedModel.Scene.nodesOf(doc).length,
+      levelAssetId: doc.levelAssetId || '',
+      levelCards, filterOn,
+      status: window.modelDesk.getState().status
+    };
+  });
+  check(sceneLevel.ok && sceneLevel.put && sceneLevel.put.level === 1 &&
+    sceneLevel.put.levelName === sceneLevel.docName &&
+    /_关卡\.glb$/.test(sceneLevel.put.name || '') &&
+    sceneLevel.put.nodeCount === sceneLevel.nodes &&
+    sceneLevel.stableId && sceneLevel.levelAssetId === sceneLevel.put.id,
+    '③.7a 主关卡另存为关卡资产：整场景 / 打 level 标 / 重复保存覆盖同一份', JSON.stringify(sceneLevel.put));
+  check(sceneLevel.filterOn && sceneLevel.levelCards >= 2 && /已保存关卡/.test(sceneLevel.status || ''),
+    '③.7b 保存后自动展开内容浏览器并切到「关卡」筛，新关卡立即可见', JSON.stringify({
+      filter: sceneLevel.filterOn, cards: sceneLevel.levelCards, status: sceneLevel.status
+    }));
+
   step('T4 begin');
   /* ---------- ④ 锁定过滤（选择总闸） ---------- */
   const lock = await page.evaluate(async () => {
@@ -245,9 +492,12 @@ const check = (ok, name, extra) => {
     return {
       hasRow: html.indexOf('界面关') >= 0,
       hasBtns: html.indexOf('data-md-lv="vis"') >= 0 && html.indexOf('data-md-lv="lock"') >= 0 &&
-        html.indexOf('data-md-lv="delete"') >= 0 && html.indexOf('data-md-lv="export"') >= 0,
+        html.indexOf('data-md-lv="delete"') >= 0 && html.indexOf('data-md-lv="export"') >= 0 &&
+        html.indexOf('data-md-lv="save"') >= 0,
       hasCreate: html.indexOf('data-md-lv="create"') >= 0,
-      hasMain: html.indexOf('主关卡') >= 0
+      hasMain: html.indexOf('主关卡') >= 0,
+      /* 内容浏览器的类型筛选与搜索入口 */
+      hasFilters: !!document.querySelector('[data-md-cbf="level"]') && !!document.getElementById('mdDockSearch')
     };
   });
   check(ui.hasRow && ui.hasBtns && ui.hasCreate && ui.hasMain, '⑤ 关卡页签渲染完整（行 / 操作钮 / 新建 / 主关行）');

@@ -17,6 +17,9 @@
     var undo = ctx.undo, redo = ctx.redo, snap = ctx.snap, pushHistory = ctx.pushHistory;
     var paintAll = ctx.paintAll, paintSelection = ctx.paintSelection, applyShading = ctx.applyShading;
     var syncSelectionDoc = ctx.syncSelectionDoc, islandFacesOf = ctx.islandFacesOf;
+    /* 「视口里这一槽现在真正显示的那张图」：UV 底图优先用它 —— 节点级 AI 贴图 /
+     * 组件表面 / 只挂了 material.map 的老资产都不在图层栈里 */
+    var liveSlotImage = ctx.liveSlotImage;
 
     var UV_SNAP = 0.1;          /* 网格吸附步长（与画布 0.1 网格一致） */
     var UV_ROT_SNAP = 15;       /* 旋转吸附角度 */
@@ -63,7 +66,7 @@
         { t: '对齐 U 最小', c: 'alignU0' }, { t: '对齐 U 中心', c: 'alignUC' }, { t: '对齐 U 最大', c: 'alignU1' },
         { t: '对齐 V 最小', c: 'alignV0' }, { t: '对齐 V 中心', c: 'alignVC' }, { t: '对齐 V 最大', c: 'alignV1' },
         { sep: 1 }, { t: '反转 U', c: 'flipU' }, { t: '反转 V', c: 'flipV' }, { t: '旋转 90°', c: 'rot90' },
-        { t: '统一尺寸', c: 'normalize' }, { t: '排布 UV', c: 'pack' }
+        { t: '统一尺寸', c: 'normalize' }, { t: '排布 UV', c: 'pack' }, { t: '重排 UV（铺满）', c: 'repack' }
       ] },
       { k: '工具', items: [
         { t: '移动 UV', c: 'tmMove', s: 'W' }, { t: '旋转 UV', c: 'tmRotate', s: 'E' }, { t: '缩放 UV', c: 'tmScale', s: 'R' },
@@ -112,6 +115,174 @@
       return true;
     }
 
+    /* ---------- 材质槽（与材质页 / 绘画工具箱同源） ---------- */
+    function uvCurrentSlot() {
+      if (!st.uv.open && ctx.mix && ctx.mix.currentSlot) return ctx.mix.currentSlot() | 0;
+      var s = st.uv.slot;
+      if (s == null || s < 0) s = (ctx.mix && ctx.mix.currentSlot) ? ctx.mix.currentSlot() : 0;
+      return s | 0;
+    }
+    function uvSlotNames() {
+      return (st.doc && st.doc.materials && st.doc.materials.slotNames) || [];
+    }
+    function uvSlotName(slot) {
+      var names = uvSlotNames();
+      return names[slot] || ('槽 ' + (slot + 1));
+    }
+    /* 下拉里只放「这个对象实际用到」的槽：场景里并排几个模型时，
+     * 不该出现别人模型的材质。
+     * 以当前网格的 faceSlots 为准 —— doc.meshSlots 是「归属」缓存，只增不减，
+     * 面被改派到别的槽之后它还留着旧下标，拿它当依据会列出空槽。
+     * 网格没有逐面槽信息时才退回归属表 / 全量。 */
+    function uvSlotList() {
+      var out = [], seen = Object.create(null), i;
+      var m = st.mesh, names = uvSlotNames();
+      if (m && m.faceSlots && m.faceSlots.length) {
+        for (i = 0; i < m.faceSlots.length; i++) {
+          var s = m.faceSlots[i] | 0;
+          if (s < 0 || (names.length && s >= names.length)) continue;
+          if (!seen[s]) { seen[s] = 1; out.push(s); }
+        }
+      }
+      if (!out.length) {
+        try {
+          var own = SeedModel.Scene && SeedModel.Scene.slotsOf && SeedModel.Scene.slotsOf(st.doc, st.node);
+          if (own) for (i = 0; i < own.length; i++) {
+            s = own[i] | 0;
+            if (!seen[s]) { seen[s] = 1; out.push(s); }
+          }
+        } catch (e) {}
+      }
+      if (!out.length) {
+        var n = Math.max(1, names.length);
+        for (i = 0; i < n; i++) out.push(i);
+      }
+      out.sort(function (a, b) { return a - b; });
+      return out;
+    }
+    /* 选择 / 拾取只命中当前槽的面；其它槽在画布上只做灰显参考 */
+    function uvFaceAllowed(faceIndex) {
+      var m = st.mesh;
+      if (!m || !m.faceSlots || !m.faceSlots.length) return true;
+      return (m.faceSlots[faceIndex] | 0) === uvCurrentSlot();
+    }
+    function uvCornerAllowed(corner) {
+      var m = st.mesh;
+      if (!m || !m.faceSlots || !m.faceSlots.length || !global.SeedUV) return true;
+      var pg = global.SeedUV.pointGroups(m);
+      var f = pg.faceOfCorner ? pg.faceOfCorner[corner] : -1;
+      return f == null || f < 0 ? true : uvFaceAllowed(f);
+    }
+    function uvFilterCornersAllowed(arr) {
+      var m = st.mesh;
+      if (!m || !m.faceSlots || !m.faceSlots.length) return arr || [];
+      var pg = global.SeedUV ? global.SeedUV.pointGroups(m) : null;
+      if (!pg) return arr || [];
+      var out = [];
+      for (var i = 0; i < (arr || []).length; i++) {
+        var f = pg.faceOfCorner ? pg.faceOfCorner[arr[i]] : -1;
+        if (f == null || f < 0 || uvFaceAllowed(f)) out.push(arr[i]);
+      }
+      return out;
+    }
+
+    function uvRenderSlots() {
+      var sel = $('mdUvSlot');
+      if (!sel) return;
+      var slots = uvSlotList(), html = '';
+      for (var i = 0; i < slots.length; i++) {
+        html += '<option value="' + slots[i] + '">' + esc(uvSlotName(slots[i])) + '</option>';
+      }
+      sel.innerHTML = html;
+      /* 当前槽可能不在列表里（材质页切到了这个网格没用到的槽）：落到第一个可用槽，
+       * 否则下拉会显示空白，底图 / 图层列表也跟着指向一个没有面的槽 */
+      var cur = uvCurrentSlot();
+      if (slots.indexOf(cur) < 0) { cur = slots[0]; st.uv.slot = cur; }
+      sel.value = String(cur);
+    }
+
+    /* 只读图层面板：按合成顺序列出当前槽的层。
+     * 眼睛只改预览显隐（不写配置、不进历史），点行 = 只看这一层，再点回到合成。 */
+    function uvRenderLayerPanel() {
+      var host = $('mdUvLayers');
+      if (!host) return;
+      var MIX = ctx.mix;
+      var rows = (MIX && MIX.layersOf) ? MIX.layersOf(uvCurrentSlot()) : [];
+      if (!rows.length) {
+        host.innerHTML = '<div class="md-uvk-note">当前槽没有图层（白模）</div>';
+        return;
+      }
+      var preview = st.uv.preview || 'all';
+      var hidden = st.uv.previewHidden || {};
+      var html = '';
+      for (var i = 0; i < rows.length; i++) {
+        var r = rows[i];
+        var solo = preview === r.id;
+        var off = !!hidden[r.id] || r.visible === false;
+        var eye = r.readOnly ? '<span class="md-uvk-eye off">—</span>' :
+          '<button type="button" class="md-uvk-eye' + (off ? ' off' : '') + '" data-uvlid="' +
+          esc(r.id) + '" title="仅预览显隐（不改图层配置）">' + (off ? '○' : '●') + '</button>';
+        var mask = r.hasMask ? '<b class="md-uvk-lmask" title="该层有遮罩">遮罩</b>' : '';
+        var pct = r.opacity != null && r.opacity < 1 ? Math.round(r.opacity * 100) + '%' : '';
+        html += '<div class="md-uvk-lrow' + (solo ? ' on' : '') + (off ? ' off' : '') +
+          '" data-uvsolo="' + esc(r.id) + '" title="点击只看这一层，再点回到合成">' +
+          eye + '<span class="md-uvk-lname">' + esc(r.name) + '</span>' +
+          (pct ? '<b class="md-uvk-lop">' + pct + '</b>' : '') + mask + '</div>';
+      }
+      host.innerHTML = html;
+    }
+    function uvAfterPreviewChange() {
+      uvRenderLayerPanel();
+      uvSyncModelMap();
+      uvUpdateChrome();
+      uvDraw();
+    }
+    function uvToggleSolo(id) {
+      st.uv.preview = (st.uv.preview === id) ? 'all' : id;
+      uvAfterPreviewChange();
+      setStatus(st.uv.preview === 'all' ? '图层预览：合成' : '图层预览：只看这一层（再点一次取消）');
+    }
+    function uvToggleLayerEye(id) {
+      var hidden = st.uv.previewHidden || (st.uv.previewHidden = Object.create(null));
+      if (hidden[id]) delete hidden[id]; else hidden[id] = true;
+      st.uv.preview = 'all';
+      uvAfterPreviewChange();
+      setStatus(hidden[id] ? '已隐藏该层的预览（不修改图层配置）' : '已恢复该层的预览');
+    }
+    function uvAfterSlotChange(changed, fromUser) {
+      if (st.uv.corners.length) uvSetCornersRaw(st.uv.corners);
+      uvRenderSlots();
+      uvRenderLayerPanel();
+      uvSyncModelMap();
+      uvUpdateChrome();
+      uvDraw();
+      if (fromUser) setStatus('UV 当前材质槽：' + uvSlotName(uvCurrentSlot()));
+    }
+    function uvSetSlot(slot) {
+      slot = Math.round(Number(slot) || 0);
+      var prev = uvCurrentSlot();
+      st.uv.preview = 'all';
+      st.uv.previewHidden = Object.create(null);
+      st.uv.slot = slot;
+      if (ctx.setSlot) {
+        /* MIX 是单一真源；它可能拒绝不在对象上的槽，所以写完要读回真实值 */
+        ctx.setSlot(slot);
+        if (ctx.mix && ctx.mix.currentSlot) st.uv.slot = ctx.mix.currentSlot() | 0;
+      }
+      uvAfterSlotChange(prev !== st.uv.slot, true);
+    }
+    /* 材质页 / 绘画工具箱切槽时跟着换底图与列表；窗口没开只记下槽位 */
+    if (ctx.mix && ctx.mix.onSlotChange) {
+      ctx.mix.onSlotChange(function (slot) {
+        slot = slot | 0;
+        if (st.uv.open && st.uv.slot === slot) return;
+        st.uv.slot = slot;
+        st.uv.preview = 'all';
+        st.uv.previewHidden = Object.create(null);
+        if (st.uv.open) uvAfterSlotChange(true, false);
+      });
+    }
+
     /* ---------- 窗口 DOM ---------- */
     function uvModeBtn(mode, label) {
       var cmd = 'mode' + mode.charAt(0).toUpperCase() + mode.slice(1);
@@ -142,6 +313,10 @@
         '    <button type="button" data-uvact="selInvert">反向选择</button>',
         '  </div>',
         '</div>',
+        uvKitGroup('layers', '图层（当前槽）', [
+          '<div class="md-uvk-layers" id="mdUvLayers"></div>',
+          '<div class="md-uvk-note">编辑仍在「绘画工具箱 &gt; 图层」，这里只做预览</div>'
+        ].join(''), true),
         uvKitGroup('pin', '固定', '<div class="md-uvk-note">固定 / 释放 UV（计划 X5g）</div>', false),
         uvKitGroup('type', '按类型选择', '<div class="md-uvk-note">按面 / 边 / 壳类型过滤（计划 X5g）</div>', false),
         uvKitGroup('soft', '软选择', '<div class="md-uvk-note">UV 软选择衰减（计划 X5g）</div>', false),
@@ -206,7 +381,10 @@
           '<button type="button" data-uvact="pack">排布 UV</button>',
           '<button type="button" data-uvact="normalize">统一尺寸</button>',
           '</div>',
-          '<div class="md-uvk-row"><span>装箱间距</span><b>2%</b></div>'
+          '<div class="md-uvk-acts wide">',
+          '<button type="button" data-uvact="repack">重排 UV（铺满）</button>',
+          '</div>',
+          '<div class="md-uvk-row"><span>排布间距</span><b>2%</b></div>'
         ].join(''), true)
       ].join('');
     }
@@ -243,6 +421,11 @@
         '  <button type="button" class="md-uv-tbtn txt" data-uvact="fit" title="适应视图（F）">适应</button>',
         '  <button type="button" class="md-uv-tbtn txt" data-uvact="zoomOut" title="缩小">−</button>',
         '  <button type="button" class="md-uv-tbtn txt" data-uvact="zoomIn" title="放大">+</button>',
+        '  <span class="md-uv-tsep"></span>',
+        '  <label class="md-uv-slotwrap" title="当前材质槽（与材质页 / 绘画工具箱同一状态）"><span>槽</span>' +
+          '<select id="mdUvSlot" class="md-uv-slot"></select></label>',
+        '  <button type="button" class="md-uv-tbtn txt" data-uvact="showOther" id="mdUvShowOther" title="其它槽的岛只做灰显参考，不可选">其它槽</button>',
+        '  <span class="md-uv-badge" id="mdUvBadge"></span>',
         '  <span class="md-uv-tread" id="mdUvRead"></span>',
         '  <button type="button" class="md-uv-tex" id="mdUvTex" data-uvact="texToggle" title="切换棋盘格底图">无纹理</button>',
         '</div>',
@@ -289,7 +472,13 @@
       st.uv.drag = null;
       st.uv.marquee = null;
       st.uv.hover = null;
+      /* 槽与底图状态：跟随材质页当前槽，预览口径回到合成 */
+      st.uv.slot = (ctx.mix && ctx.mix.currentSlot) ? (ctx.mix.currentSlot() | 0) : 0;
+      st.uv.preview = 'all';
+      st.uv.previewHidden = Object.create(null);
       uvBind(box);
+      uvRenderSlots();
+      uvRenderLayerPanel();
       /* 图片底图：菜单 / 工具包只负责触发，真正的解码走这里。
        * input 必须挂在窗口里（不在画面外），否则部分浏览器会拒绝 click()。 */
       var fileInput = $('mdUvFile');
@@ -367,6 +556,8 @@
 
     /* ---------- 选择集 ---------- */
     function uvSetCornersRaw(arr) {
+      /* 其它槽的面只做灰显参考，永远不进选择集 */
+      arr = uvFilterCornersAllowed(arr);
       var set = Object.create(null), out = [];
       for (var i = 0; i < (arr || []).length; i++) {
         var c = arr[i];
@@ -380,7 +571,12 @@
 
     function uvAllCorners() {
       if (!st.mesh || !global.SeedUV) return [];
-      return global.SeedUV.cornersForFaces(st.mesh, null);
+      var m = st.mesh;
+      /* 全选 = 当前槽的全部岛（没有归属信息时退回整张网格） */
+      if (!m.faceSlots || !m.faceSlots.length) return global.SeedUV.cornersForFaces(m, null);
+      var ids = [];
+      for (var f = 0; f < m.faceIds.length; f++) if (uvFaceAllowed(f)) ids.push(m.faceIds[f]);
+      return global.SeedUV.cornersForFaces(m, ids);
     }
 
     function uvSelectedFaceIds() {
@@ -426,7 +622,10 @@
     function uvIslandCornersOfFace(faceIndex) {
       var idxs = islandFacesOf(faceIndex);
       var ids = [];
-      for (var i = 0; i < idxs.length; i++) ids.push(st.mesh.faceIds[idxs[i]]);
+      for (var i = 0; i < idxs.length; i++) {
+        if (!uvFaceAllowed(idxs[i])) continue;
+        ids.push(st.mesh.faceIds[idxs[i]]);
+      }
       return global.SeedUV.cornersForFaces(st.mesh, ids);
     }
 
@@ -441,9 +640,17 @@
       if (!st.mesh || !global.SeedUV) return null;
       var p = uvScreenToUV(lx, ly);
       var tol = 7 / Math.max(1, st.uv.scale);
-      if (st.uv.mode === 'point') return global.SeedUV.pickPoint(st.mesh, p.u, p.v, tol);
-      if (st.uv.mode === 'edge') return global.SeedUV.pickEdge(st.mesh, p.u, p.v, tol);
-      return global.SeedUV.pickFace(st.mesh, p.u, p.v);
+      var hit = st.uv.mode === 'point' ? global.SeedUV.pickPoint(st.mesh, p.u, p.v, tol)
+        : st.uv.mode === 'edge' ? global.SeedUV.pickEdge(st.mesh, p.u, p.v, tol)
+          : global.SeedUV.pickFace(st.mesh, p.u, p.v);
+      /* 其它槽的岛虽然画出来当参考，但不可拾取 */
+      if (!hit) return null;
+      if (hit.kind === 'face' || hit.kind === 'edge') return uvFaceAllowed(hit.face) ? hit : null;
+      if (hit.kind === 'point') {
+        for (var i = 0; i < hit.corners.length; i++) if (uvCornerAllowed(hit.corners[i])) return hit;
+        return null;
+      }
+      return hit;
     }
 
     /* ---------- 坐标系 ---------- */
@@ -586,68 +793,86 @@
       draw(st.uv.img);
     }
 
-    /* 模型自己的基础色贴图（导入时从 GLB 抽出来的 data URL）：打开 UV 编辑器就自动铺上，
-     * 否则对着空网格调 UV，根本看不出贴图对应关系。多材质槽取第一张非空贴图。 */
+    /* UV 底图 = 当前材质槽在视口上真正显示的那张（图层 + 笔迹的合成结果）。
+     * 优先问「材质上挂着的图」：节点级 AI 贴图（node.surface）/ 组件表面 /
+     * 只挂 material.map 的老资产都不在图层栈里，只看 MIX 会被当成「无纹理」。
+     * 材质上没有、或用户在 UV 里切了单层预览 / 关了某层预览，再问 MIX 的预览合成。
+     * 合成结果由 MDTexMix 维护，这里只读，不复制状态。 */
     function uvSyncModelMap() {
-      var mats = (st.doc && st.doc.materials) || {};
-      var list = mats.slotMaps || [];
-      /* 以前只认 slotMaps 里第一个非空 URL：贴图只挂在材质上（刚导入、或
-       * 纹理混合合成出来的那张）时，UV 编辑器底下一片空白 —— 对着空网格调 UV
-       * 根本看不出对应关系。现在统一问 TexSource，答案与绘画 / 混合 / 投射烘焙一致。 */
-      var url = '', idx = -1, got = null, from = '';
-      if (global.TexSource) {
-        var n = Math.max(list.length, (mats.slotNames || []).length, 1);
-        for (var i = 0; i < n; i++) {
-          var r = global.TexSource.resolveBase(i);
-          if (r.img) { got = r.img; url = r.url || ('live:' + i); idx = i; from = r.from; break; }
-          if (r.url && !url) { url = r.url; idx = i; }
-        }
-      } else {
-        for (var j = 0; j < list.length; j++) {
-          if (list[j]) { url = list[j]; idx = j; break; }
-        }
+      var names = uvSlotNames();
+      var slot = uvCurrentSlot();
+      var MIX = ctx.mix;
+      var preview = st.uv.preview || 'all';
+      var hidden = st.uv.previewHidden || {};
+      var hiddenN = 0, k;
+      for (k in hidden) if (Object.prototype.hasOwnProperty.call(hidden, k) && hidden[k]) hiddenN++;
+      var needPreview = preview !== 'all' || hiddenN > 0;
+
+      var got = null;
+      if (!needPreview && liveSlotImage) {
+        try { got = liveSlotImage(slot); } catch (e) { got = null; }
+        if (got && !(got.width || got.naturalWidth)) got = null;
       }
-      if (!url && !got) {
+      if (!got && MIX && MIX.previewCanvas) {
+        try { got = MIX.previewCanvas(slot, preview, { hidden: hidden }); } catch (e) { got = null; }
+      }
+      if (!got && MIX && MIX.composedCanvas) {
+        try { got = MIX.composedCanvas(slot); } catch (e) { got = null; }
+      }
+      if (!got && MIX && MIX.texFor) {
+        /* 刚改完还没走完刷新时，退到材质上那张合成纹理的 image */
+        try { var tx = MIX.texFor(slot); got = (tx && tx.image) || null; } catch (e) { got = null; }
+      }
+      if (!got || !(got.width || got.naturalWidth)) {
         st.uv.mapImg = null; st.uv.mapName = ''; st.uv.mapUrl = '';
         uvSyncTexButton();
         return;
       }
-      /* key 带来源：同一个 URL 但来源从 live 变 slot 时也得重铺 */
-      var key = (from || '') + '|' + url;
-      if (key === st.uv.mapUrl) { uvSyncTexButton(); return; }
+      var w = got.width || got.naturalWidth, h = got.height || got.naturalHeight;
+      /* key 带槽位 / 预览口径 / 尺寸：换槽、切层、重新合成后都会重铺 */
+      var key = 'mix|' + slot + '|' + preview + '|' + hiddenN + '|' + w + 'x' + h;
+      if (key === st.uv.mapUrl) { uvSyncTexButton(); uvDraw(); return; }
       st.uv.mapUrl = key;
-      st.uv.mapName = (mats.slotNames && mats.slotNames[idx]) || '模型贴图';
-      /* 已经有像素（sharedTexture 命中 / 材质上挂着的那张）就直接用，不再发请求 */
-      if (got && (got.width || got.naturalWidth)) {
-        st.uv.mapImg = got;
-        uvSyncTexButton();
-        uvDraw();
-        return;
-      }
-      var img = new Image();
-      img.onload = function () {
-        if (st.uv.mapUrl !== key) return;
-        st.uv.mapImg = img;
-        uvSyncTexButton();
-        uvDraw();
-      };
-      img.onerror = function () {
-        if (st.uv.mapUrl !== key) return;
-        st.uv.mapImg = null; st.uv.mapName = '';
-        uvSyncTexButton();
-      };
-      img.src = url;
+      st.uv.mapName = names[slot] || '模型贴图';
+      st.uv.mapImg = got;
+      uvSyncTexButton();
+      uvDraw();
     }
 
     /* 工具栏那颗「纹理」按钮的文案只反映当前真实状态：模型贴图 / 棋盘格 / 无 */
     function uvSyncTexButton() {
       var btn = $('mdUvTex');
-      if (!btn) return;
       var hasMap = !!st.uv.mapImg;
-      var shown = hasMap ? st.uv.mapOn : st.uv.tex;
-      btn.textContent = hasMap ? (shown ? '模型贴图' : '无纹理') : (shown ? '棋盘格' : '无纹理');
-      btn.title = hasMap ? '切换模型贴图底图（' + (st.uv.mapName || '') + '）' : '切换棋盘格底图';
-      btn.classList.toggle('on', !!shown);
+      if (btn) {
+        var shown = hasMap ? st.uv.mapOn : st.uv.tex;
+        btn.textContent = hasMap ? (shown ? '模型贴图' : '无纹理') : (shown ? '棋盘格' : '无纹理');
+        btn.title = hasMap ? '切换模型贴图底图（' + (st.uv.mapName || '') + '）' : '切换棋盘格底图';
+        btn.classList.toggle('on', !!shown);
+      }
+      var badge = $('mdUvBadge');
+      if (!badge) return;
+      var slot = uvCurrentSlot();
+      var preview = st.uv.preview || 'all';
+      var hidden = st.uv.previewHidden || {};
+      var MIX = ctx.mix;
+      var rows = (MIX && MIX.layersOf) ? MIX.layersOf(slot) : [];
+      var state = '白底', i;
+      if (preview !== 'all') {
+        var nm = preview;
+        for (i = 0; i < rows.length; i++) if (rows[i].id === preview) { nm = rows[i].name; break; }
+        state = '单层预览：' + nm;
+      } else if (hasMap) {
+        var n = 0;
+        for (i = 0; i < rows.length; i++) {
+          if (rows[i].readOnly || rows[i].visible === false || hidden[rows[i].id]) continue;
+          n++;
+        }
+        state = '合成（' + n + ' 层）';
+      } else if (st.uv.tex) {
+        state = '棋盘格';
+      }
+      badge.textContent = state + ' · ' + uvSlotName(slot);
+      badge.title = '当前材质槽：' + uvSlotName(slot) + (hasMap ? '（' + (st.uv.mapName || '') + '）' : '');
     }
 
     /* 载入 / 清除图片底图：读成 Image 只存在内存（st.uv.img），不写文档。
@@ -753,7 +978,8 @@
       var W = Math.pow(2, Math.ceil(Math.log2(Math.max(512, screenW * dpr))));
       W = Math.min(4096, Math.max(256, W));
       var H = Math.max(128, Math.min(4096, Math.round(W * dv / du)));
-      var key = mesh.version + '|' + mesh.faceIds.length + '|' + W + 'x' + H;
+      var key = mesh.version + '|' + mesh.faceIds.length + '|' + W + 'x' + H +
+        '|s' + uvCurrentSlot() + (st.uv.showOther ? '|o1' : '|o0');
       var fc = st.uv.faceCache;
       if (fc && fc.key === key && fc.mesh === mesh) return fc;
       if (!fc) { fc = st.uv.faceCache = { cv: document.createElement('canvas'), ctx: null, key: '' }; }
@@ -764,17 +990,16 @@
       /* 目标屏幕线宽 0.9 CSS px：位图里该画多宽 = 0.9 × (位图像素 / 屏幕像素) */
       var lw = Math.max(0.4, Math.min(4, 0.9 * W / screenW));
       var path = typeof global.Path2D === 'function' ? new global.Path2D() : null;
+      var pathOther = typeof global.Path2D === 'function' ? new global.Path2D() : null;
       var mx = function (uu) { return (uu - u0) / du * W; };
       var my = function (vv) { return (v1 - vv) / dv * H; };
-      for (var f = 0; f < mesh.faceIds.length; f++) {
-        var s0 = mesh.faceOffsets[f], e0 = mesh.faceOffsets[f + 1];
-        if (e0 - s0 < 3) continue;
+      function addFace(pathObj, s0, e0) {
         var pts = [];
         for (var k = s0; k < e0; k++) pts.push(mx(mesh.uvs[k * 2] || 0), my(mesh.uvs[k * 2 + 1] || 0));
-        if (path) {
-          path.moveTo(pts[0], pts[1]);
-          for (var i = 2; i < pts.length; i += 2) path.lineTo(pts[i], pts[i + 1]);
-          path.closePath();
+        if (pathObj) {
+          pathObj.moveTo(pts[0], pts[1]);
+          for (var i = 2; i < pts.length; i += 2) pathObj.lineTo(pts[i], pts[i + 1]);
+          pathObj.closePath();
         } else {
           cx.beginPath();
           cx.moveTo(pts[0], pts[1]);
@@ -782,11 +1007,38 @@
           cx.closePath();
         }
       }
+      for (var f = 0; f < mesh.faceIds.length; f++) {
+        var s0 = mesh.faceOffsets[f], e0 = mesh.faceOffsets[f + 1];
+        if (e0 - s0 < 3) continue;
+        var allowed = uvFaceAllowed(f);
+        if (!allowed && !st.uv.showOther) continue;
+        addFace(allowed ? path : pathOther, s0, e0);
+        if (!path) {
+          if (allowed) {
+            cx.fillStyle = 'rgba(23,160,190,.10)';
+            cx.strokeStyle = '#17a0be';
+          } else {
+            cx.fillStyle = 'rgba(138,149,165,.08)';
+            cx.strokeStyle = 'rgba(138,149,165,.55)';
+          }
+          cx.lineWidth = lw;
+          cx.lineJoin = 'round';
+          cx.fill(); cx.stroke();
+        }
+      }
       cx.fillStyle = 'rgba(23,160,190,.10)';
       cx.strokeStyle = '#17a0be';
       cx.lineWidth = lw;
       cx.lineJoin = 'round';
-      if (path) { cx.fill(path); cx.stroke(path); } else { cx.fill(); cx.stroke(); }
+      if (path) { cx.fill(path); cx.stroke(path); }
+      /* 其它槽只做 25% 灰参考，不参与拾取 */
+      if (pathOther && st.uv.showOther) {
+        cx.globalAlpha = 0.55;
+        cx.fillStyle = 'rgba(138,149,165,.10)';
+        cx.strokeStyle = 'rgba(138,149,165,.75)';
+        cx.fill(pathOther); cx.stroke(pathOther);
+        cx.globalAlpha = 1;
+      }
       fc.key = key; fc.mesh = mesh; fc.u0 = u0; fc.u1 = u1; fc.v0 = v0; fc.v1 = v1;
       /* 调试口径：位图线宽 × 屏幕/位图比例 = 屏幕上的实际线宽（CSS px） */
       fc.lw = lw; fc.screenW = screenW;
@@ -862,9 +1114,12 @@
       var pNone = hasPath ? new global.Path2D() : null;
       var pPart = hasPath ? new global.Path2D() : null;
       var pFull = hasPath ? new global.Path2D() : null;
+      var pOther = hasPath ? new global.Path2D() : null;
       for (f = 0; f < mesh.faceIds.length; f++) {
         c0 = mesh.faceOffsets[f]; e0 = mesh.faceOffsets[f + 1];
         if (e0 - c0 < 3) continue;
+        var allowedF = uvFaceAllowed(f);
+        if (!allowedF && !st.uv.showOther) continue;
         var any = false, all = true;
         for (k = c0; k < e0; k++) {
           if (set[k]) any = true; else all = false;
@@ -875,7 +1130,7 @@
           pts.push(p);
         }
         if (hasPath) {
-          var path = !any ? pNone : (all ? pFull : pPart);
+          var path = !allowedF ? pOther : (!any ? pNone : (all ? pFull : pPart));
           path.moveTo(pts[0][0], pts[0][1]);
           for (i = 1; i < pts.length; i++) path.lineTo(pts[i][0], pts[i][1]);
           path.closePath();
@@ -885,7 +1140,12 @@
         ctx.moveTo(pts[0][0], pts[0][1]);
         for (i = 1; i < pts.length; i++) ctx.lineTo(pts[i][0], pts[i][1]);
         ctx.closePath();
-        if (any) {
+        if (!allowedF) {
+          ctx.fillStyle = 'rgba(138,149,165,.10)';
+          ctx.fill();
+          ctx.strokeStyle = 'rgba(138,149,165,.6)';
+          ctx.lineWidth = 1;
+        } else if (any) {
           ctx.fillStyle = all ? 'rgba(232,138,0,.22)' : 'rgba(232,138,0,.10)';
           ctx.fill();
           ctx.strokeStyle = all ? '#c77500' : '#e88a00';
@@ -906,6 +1166,12 @@
         ctx.strokeStyle = '#e88a00'; ctx.lineWidth = 1.2; ctx.stroke(pPart);
         ctx.fillStyle = 'rgba(232,138,0,.22)'; ctx.fill(pFull);
         ctx.strokeStyle = '#c77500'; ctx.lineWidth = 1.7; ctx.stroke(pFull);
+        if (st.uv.showOther) {
+          ctx.globalAlpha = 0.55;
+          ctx.fillStyle = 'rgba(138,149,165,.10)'; ctx.fill(pOther);
+          ctx.strokeStyle = 'rgba(138,149,165,.75)'; ctx.lineWidth = 1; ctx.stroke(pOther);
+          ctx.globalAlpha = 1;
+        }
         if (P) st.uv.parts = { build: +(tA - tBuild).toFixed(1), paint: +(P.now() - tA).toFixed(1), cache: false };
       }
       }
@@ -935,8 +1201,17 @@
         for (i = 0; i < pg.groups.length; i++) {
           var g = pg.groups[i];
           var sp = uvProject(g.u, g.v);
-          var gsel = false;
-          for (k = 0; k < g.corners.length; k++) if (set[g.corners[k]]) { gsel = true; break; }
+          var gsel = false, gallow = false;
+          for (k = 0; k < g.corners.length; k++) {
+            if (set[g.corners[k]]) gsel = true;
+            if (!gallow && uvCornerAllowed(g.corners[k])) gallow = true;
+          }
+          if (!gallow && !gsel) {
+            if (!st.uv.showOther) continue;
+            ctx.fillStyle = 'rgba(138,149,165,.4)';
+            ctx.fillRect(sp[0] - 1, sp[1] - 1, 2, 2);
+            continue;
+          }
           if (gsel) {
             ctx.fillStyle = '#e88a00';
             ctx.fillRect(sp[0] - 2.5, sp[1] - 2.5, 5, 5);
@@ -1026,8 +1301,18 @@
         }
       }
       if (t) {
-        t.textContent = (st.node ? st.node.name : '—') + ' · ' +
-          (mesh ? mesh.faceIds.length + ' 面 / ' + islCount + ' 岛' : '无网格');
+        var slotTxt = '';
+        if (mesh) {
+          var cur = uvCurrentSlot(), curFaces = 0, otherFaces = 0;
+          if (mesh.faceSlots && mesh.faceSlots.length) {
+            for (var ff = 0; ff < mesh.faceSlots.length; ff++) {
+              if ((mesh.faceSlots[ff] | 0) === cur) curFaces++; else otherFaces++;
+            }
+            slotTxt = ' · 槽 ' + curFaces + (otherFaces ? ' / 其它 ' + otherFaces : '');
+          }
+        }
+        t.textContent = (st.node ? st.node.name : '—') + ' · ' + uvSlotName(uvCurrentSlot()) + ' · ' +
+          (mesh ? mesh.faceIds.length + ' 面 / ' + islCount + ' 岛' + slotTxt : '无网格');
       }
       if (read) {
         read.textContent = '选中 ' + groupSel + ' 点 · ' + st.uv.corners.length + ' 角 · ' +
@@ -1047,7 +1332,8 @@
         var act = acts[a].getAttribute('data-uvact');
         var on = (act === 'mode' + (st.uv.mode.charAt(0).toUpperCase() + st.uv.mode.slice(1))) ||
           (act === 'tm' + (st.uv.transform.charAt(0).toUpperCase() + st.uv.transform.slice(1))) ||
-          (act === 'grid' && st.uv.grid) || (act === 'ruler' && st.uv.ruler) || (act === 'snap' && st.uv.snap);
+          (act === 'grid' && st.uv.grid) || (act === 'ruler' && st.uv.ruler) || (act === 'snap' && st.uv.snap) ||
+          (act === 'showOther' && st.uv.showOther);
         acts[a].classList.toggle('on', !!on);
       }
     }
@@ -1356,6 +1642,13 @@
         c.addEventListener('contextmenu', function (e) { e.preventDefault(); });
       }
 
+      var slotSel = $('mdUvSlot');
+      if (slotSel) {
+        slotSel.addEventListener('change', function () {
+          uvSetSlot(Number(slotSel.value) || 0);
+        });
+      }
+
       var head = box.querySelector('[data-uvdrag]');
       if (head) {
         var dragState = { x: null, y: null, left: 0, top: 0, w: 0, h: 0 };
@@ -1392,6 +1685,17 @@
       }
 
       box.addEventListener('click', function (e) {
+        /* 图层面板：眼睛 = 仅预览显隐；点行 = solo（再点回到合成） */
+        var eye = e.target.closest && e.target.closest('[data-uvlid]');
+        if (eye) {
+          uvToggleLayerEye(eye.getAttribute('data-uvlid'));
+          return;
+        }
+        var lrow = e.target.closest && e.target.closest('[data-uvsolo]');
+        if (lrow) {
+          uvToggleSolo(lrow.getAttribute('data-uvsolo'));
+          return;
+        }
         var t = e.target;
         if (t && t.closest) t = t.closest('button');
         if (!t) {
@@ -1492,6 +1796,7 @@
         uvSelectedFaceIds().forEach(function (id) { cur[id] = 1; });
         var rest = [];
         for (var i = 0; i < st.mesh.faceIds.length; i++) {
+          if (!uvFaceAllowed(i)) continue;
           var id = st.mesh.faceIds[i];
           if (!cur[id]) rest.push(id);
         }
@@ -1537,7 +1842,9 @@
     }
 
     function uvCommand(cmd) {
-      if (!st.uv.open && cmd !== 'close') return false;
+      /* repack 允许在编辑器关闭时调用：材质页的「重排 UV（铺满）」是一键入口，
+       * 不需要先弹开 UV 窗口；其余命令仍然要求窗口打开（它们会改画布 / 选择集）。 */
+      if (!st.uv.open && cmd !== 'close' && cmd !== 'repack') return false;
       uvCloseMenu();
       var S = global.SeedUV;
       switch (cmd) {
@@ -1640,6 +1947,22 @@
             return S.pack(mesh, { faceIds: uvSelectedOrAllFaceIds(), gap: 0.02 });
           }, '已按货架装箱排布到 0–1');
           break;
+        case 'repack': {
+          /* 重排按「整个对象」处理：只选部分岛时若铺满 0–1 会压到别的岛，
+           * 所以这里固定传全部岛（不传 faceIds）。repack 内部会在「原排布等比铺满」
+           * 和「重新装箱」两种候选里择优，不会把本来就紧凑的 atlas 改差。 */
+          var rep = null;
+          uvApplyEdit('重排 UV', function (mesh) {
+            rep = S.repack(mesh, {});
+            return rep;
+          }, '已把当前对象 UV 排布铺满 0–1');
+          if (rep) {
+            setStatus('重排 UV：' + (rep.mode === 'pack'
+              ? '已把 ' + rep.count + ' 个 UV 岛重新装箱'
+              : '原排布已较紧凑，保持排列') + '，等比铺满 0–1（Ctrl+Z 可撤销）');
+          }
+          break;
+        }
         case 'normalize':
           uvApplyEdit('统一尺寸', function (mesh) {
             return S.normalizeIslands(mesh, uvSelectedOrAllFaceIds(), 0.35);
@@ -1659,7 +1982,12 @@
           });
           break;
         case 'uvsetNone': setStatus('当前使用默认 UV 集（多 UV 集在计划 X5g）'); break;
-        case 'refresh': uvRefresh(); setStatus('UV 画布已刷新'); break;
+        case 'showOther':
+          st.uv.showOther = !st.uv.showOther;
+          uvUpdateChrome(); uvDraw();
+          setStatus(st.uv.showOther ? '其它槽的岛已显示（灰显，不可选）' : '已隐藏其它槽的岛');
+          break;
+        case 'refresh': uvRenderSlots(); uvSyncModelMap(); uvRenderLayerPanel(); uvRefresh(); setStatus('UV 画布已刷新'); break;
         case 'help':
           setStatus('UV 编辑器：左键点选/拖拽，Shift 加选、Ctrl 减选；空白拖矩形框选；Alt+左键或中键平移，滚轮缩放；1/2/3 点/边/壳，W/E/R 移动/旋转/缩放，F 适应，Esc 关闭。');
           break;

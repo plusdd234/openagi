@@ -1558,6 +1558,42 @@ button.md-vpi:disabled { opacity: .35; cursor: default; }
 }
 .md-uv-tex:hover { background: #b26a00; border-color: #e88a00; }
 .md-uv-tex.on { background: #3d8ee0; border-color: #2b7cd3; color: #fff; }
+/* 材质槽下拉 + 底图徽标：与材质页共用当前槽 */
+.md-uv-slotwrap { display: flex; align-items: center; gap: 3px; flex: 0 0 auto; font-size: 10px; color: #6a7488; }
+.md-uv-slot {
+  height: 21px; max-width: 108px;
+  font: inherit; font-size: 10px; color: #3b4147;
+  border: 1px solid #e3e6ea; border-radius: 2px; background: #fff;
+}
+.md-uv-badge {
+  flex: 0 1 auto; min-width: 0; max-width: 180px; padding: 1px 5px;
+  font-size: 9.5px; color: #5a6068; white-space: nowrap;
+  overflow: hidden; text-overflow: ellipsis;
+  background: #eef3f8; border: 1px solid #dbe4ee; border-radius: 2px;
+}
+/* 只读图层面板（绘制顺序：最上面的一层在最前） */
+.md-uvk-layers { display: flex; flex-direction: column; gap: 2px; margin-bottom: 4px; }
+.md-uvk-lrow {
+  display: flex; align-items: center; gap: 4px;
+  padding: 2px 3px; border: 1px solid transparent; border-radius: 2px;
+  font-size: 10px; cursor: pointer;
+}
+.md-uvk-lrow:hover { background: #f3f7fb; }
+.md-uvk-lrow.on { background: #eaf3fd; border-color: #9fc6ea; }
+.md-uvk-lrow.off { opacity: .5; }
+.md-uvk-eye {
+  flex: 0 0 auto; width: 16px; height: 16px; padding: 0;
+  border: 0; background: transparent; color: #2b7cd3;
+  font-size: 10px; line-height: 1; cursor: pointer;
+}
+.md-uvk-eye.off { color: #9aa3ad; }
+.md-uvk-eye:disabled { cursor: default; }
+.md-uvk-lname { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #3b4147; }
+.md-uvk-lop { flex: 0 0 auto; font-size: 9px; font-weight: 500; color: #7a828c; }
+.md-uvk-lmask {
+  flex: 0 0 auto; padding: 0 3px; border-radius: 2px;
+  background: #e8f0e6; color: #4a7a3a; font-size: 8.5px; font-weight: 500;
+}
 
 .md-uv-toast {
   position: absolute; left: 50%; top: 34px; z-index: 3;
@@ -5337,6 +5373,7 @@ label.md-pb-tbtn:focus-visible { outline: 1px solid #b9d6f2; outline-offset: 1px
 
 /* ---------- 27.4 材质页 UV 区：两个半宽入口 ---------- */
 .md-app .md-uvrow { display: flex; gap: 6px; }
+.md-app .md-uvrow + .md-uvrow { margin-top: 6px; }
 .md-app .md-uvbtn {
   flex: 1 1 0; min-width: 0;
   height: 24px; padding: 0 6px;

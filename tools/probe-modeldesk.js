@@ -1,4 +1,4 @@
-/* 探针：建模 App 真跑到哪一步（不改代码，只读+模拟操作）
+﻿/* 探针：建模 App 真跑到哪一步（不改代码，只读+模拟操作）
  * 用法：node tools/probe-modeldesk.js
  *
  * 为什么要它：里程碑表是按「交付物」写的，但完成度必须看**实际能点出什么**。
@@ -2806,8 +2806,8 @@ Connections:  {
   check(!!uvUi && uvUi.menus.length === 11 && uvUi.menus.indexOf('切割/缝合') >= 0,
     '11 个菜单（编辑 / 创建 / 选择 / 切割缝合 / 修改 / 工具 / 视图 / 图像 / 纹理 / UV 集 / 帮助）',
     uvUi && uvUi.menus.join('|'));
-  check(!!uvUi && uvUi.groups.join('|') === '固定|按类型选择|软选择|变换|创建|切割和缝合|展开|对齐和捕捉|排列和布局',
-    '工具包 9 个折叠组与截图同名同序', uvUi && uvUi.groups.join('|'));
+  check(!!uvUi && uvUi.groups.join('|') === '图层（当前槽）|固定|按类型选择|软选择|变换|创建|切割和缝合|展开|对齐和捕捉|排列和布局',
+    '工具包 10 个折叠组与截图同名同序', uvUi && uvUi.groups.join('|'));
 
   const uvPix = await page.evaluate(() => {
     const c = document.getElementById('mdUvCanvas');
@@ -3013,6 +3013,85 @@ Connections:  {
   check(uvUnwrap.minU >= -1e-6 && uvUnwrap.maxU <= 1 + 1e-6 && uvUnwrap.minV >= -1e-6 && uvUnwrap.maxV <= 1 + 1e-6,
     '展开后 UV 全部落在 0–1 空格内', JSON.stringify({ u: [uvUnwrap.minU, uvUnwrap.maxU], v: [uvUnwrap.minV, uvUnwrap.maxV] }));
   check(uvUnwrap.overlap === 0, '展开后排布的 UV 岛之间没有包围盒重叠', '重叠对数=' + uvUnwrap.overlap + ' / ' + uvUnwrap.islands + ' 岛');
+
+  /* 重排 UV：全部岛装箱 + 等比放大铺满 0–1，互不重叠，可撤销。
+   * 与「排布 UV」的区别是会把整批岛放大到接近贴图边界，而不是只按原尺寸摆。 */
+  const uvRepack = await page.evaluate(() => {
+    const desk = window.modelDesk;
+    desk.uvCommand('selNone');
+    const undo0 = desk.getState().undo;
+    const ok = desk.uvCommand('repack');
+    const d = desk.__debug();
+    const m = d.mesh;
+    const uvs = m.uvs;
+    let minU = Infinity, maxU = -Infinity, minV = Infinity, maxV = -Infinity;
+    for (let i = 0; i < uvs.length; i += 2) {
+      if (uvs[i] < minU) minU = uvs[i];
+      if (uvs[i] > maxU) maxU = uvs[i];
+      if (uvs[i + 1] < minV) minV = uvs[i + 1];
+      if (uvs[i + 1] > maxV) maxV = uvs[i + 1];
+    }
+    const isl = window.SeedModel.Mesh.uvIslands(m);
+    const boxes = isl.islands.map(is => {
+      let a = Infinity, b = Infinity, c = -Infinity, e = -Infinity;
+      for (const f of is.faces) {
+        for (let k = m.faceOffsets[f]; k < m.faceOffsets[f + 1]; k++) {
+          const u = uvs[k * 2], v = uvs[k * 2 + 1];
+          if (u < a) a = u; if (u > c) c = u; if (v < b) b = v; if (v > e) e = v;
+        }
+      }
+      return { a, b, c, e };
+    });
+    let overlap = 0;
+    for (let i = 0; i < boxes.length; i++) for (let j = i + 1; j < boxes.length; j++) {
+      const A = boxes[i], B = boxes[j];
+      const w = Math.min(A.c, B.c) - Math.max(A.a, B.a);
+      const h = Math.min(A.e, B.e) - Math.max(A.b, B.b);
+      if (w > 1e-6 && h > 1e-6) overlap++;
+    }
+    return {
+      ok, undo: desk.getState().undo - undo0,
+      islands: isl.islands.length, overlap,
+      u: [+minU.toFixed(4), +maxU.toFixed(4)], v: [+minV.toFixed(4), +maxV.toFixed(4)]
+    };
+  });
+  check(uvRepack.ok && uvRepack.undo === 1 && uvRepack.overlap === 0,
+    '重排 UV：全部岛装箱后互不重叠，并记一条历史', JSON.stringify(uvRepack));
+  check(uvRepack.u[0] >= -1e-6 && uvRepack.u[1] <= 1 + 1e-6 &&
+    uvRepack.v[0] >= -1e-6 && uvRepack.v[1] <= 1 + 1e-6,
+    '重排后 UV 仍全部落在 0–1 内', JSON.stringify(uvRepack));
+  check(Math.max(uvRepack.u[1] - uvRepack.u[0], uvRepack.v[1] - uvRepack.v[0]) > 0.85,
+    '重排后等比放大，UV 包围盒铺满贴图（长边 > 85%）', JSON.stringify(uvRepack));
+
+  /* 重排的自适应分支：12 个方块排成一条横带时，装箱能把它们堆成多行放大，
+   * 必须选 pack 分支且倍率明显大于「原排布等比铺满」。 */
+  const uvRepackPack = await page.evaluate(() => {
+    const n = 12, q = [[0, 0], [0.06, 0], [0.06, 0.06], [0, 0.06]];
+    const mesh = { uvs: [], faceOffsets: [0], faceIndices: [], faceIds: [], faceSlots: [] };
+    for (let i = 0; i < n; i++) {
+      for (const c of q) mesh.uvs.push(0.01 + i * 0.07 + c[0], 0.01 + c[1]);
+      mesh.faceOffsets.push(mesh.uvs.length / 2);
+      mesh.faceIds.push(i);
+      mesh.faceSlots.push(0);
+      mesh.faceIndices.push(i * 4, i * 4 + 1, i * 4 + 2, i * 4 + 3);
+    }
+    const r = window.SeedUV.repack(mesh, {});
+    let minU = Infinity, maxU = -Infinity, minV = Infinity, maxV = -Infinity;
+    for (let i = 0; i < mesh.uvs.length; i += 2) {
+      if (mesh.uvs[i] < minU) minU = mesh.uvs[i];
+      if (mesh.uvs[i] > maxU) maxU = mesh.uvs[i];
+      if (mesh.uvs[i + 1] < minV) minV = mesh.uvs[i + 1];
+      if (mesh.uvs[i + 1] > maxV) maxV = mesh.uvs[i + 1];
+    }
+    return {
+      mode: r && r.mode, scale: r && +r.scale.toFixed(3),
+      inside: minU >= -1e-6 && maxU <= 1 + 1e-6 && minV >= -1e-6 && maxV <= 1 + 1e-6,
+      span: [+(maxU - minU).toFixed(3), +(maxV - minV).toFixed(3)]
+    };
+  });
+  check(uvRepackPack.mode === 'pack' && uvRepackPack.scale > 2 && uvRepackPack.inside,
+    '重排：横带型 UV 选装箱分支并放大（倍率 > 2），结果仍在 0–1',
+    JSON.stringify(uvRepackPack));
 
   const uvToggles = await page.evaluate(() => {
     const g = document.querySelector('#mdUvWin [data-uvact="grid"]');
@@ -3234,6 +3313,47 @@ Connections:  {
   });
   check(!uvImgClear.image && uvImgClear.red < uvImg.red,
     '清除图片底图后画布恢复（不写文档也能退出）', JSON.stringify(uvImgClear));
+
+  /* UV 底图必须跟「视口里真正显示的那张」对齐：节点级 AI 贴图（node.surface）/
+   * 组件表面 / 只挂 material.map 的老资产都不在图层栈里，MIX.hasContent 是 false。
+   * 以前只看 MIX → 视口有贴图、UV 编辑器一片空白（「打开 UV 后纹理不见了」）。 */
+  const uvLiveMap = await page.evaluate(async () => {
+    const d = window.modelDesk.__debug();
+    const cv = document.createElement('canvas');
+    cv.width = cv.height = 32;
+    const g = cv.getContext('2d');
+    g.fillStyle = '#22cc44';
+    g.fillRect(0, 0, 32, 32);
+    const mapImg = new Image();
+    mapImg.src = cv.toDataURL('image/png');
+    await mapImg.decode();
+    const tex = new THREE.Texture(mapImg);
+    tex.needsUpdate = true;
+    d.store.applySlotTexture(0, tex);
+    window.modelDesk.uvCommand('refresh');
+    const c = document.getElementById('mdUvCanvas');
+    const px = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
+    let green = 0;
+    for (let i = 0; i < px.length; i += 4) {
+      if (px[i + 1] > 150 && px[i] < 130 && px[i + 2] < 130) green++;
+    }
+    const out = {
+      hasContent: d.mix.hasContent(0),
+      live: !!d.store.liveSlotImage(0),
+      mapOn: window.modelDesk.getState().uvMapOn,
+      green, label: document.getElementById('mdUvTex').textContent,
+      imgReady: mapImg.naturalWidth > 0
+    };
+    /* 还原：别把这张色块留给后面的检查 */
+    d.store.applySlotTexture(0, null, { color: '#ffffff' });
+    window.modelDesk.uvCommand('refresh');
+    return out;
+  });
+  check(uvLiveMap.imgReady && uvLiveMap.live && uvLiveMap.mapOn && uvLiveMap.green > 2000 &&
+    /模型贴图/.test(uvLiveMap.label),
+    'UV 底图取「视口里真正显示的那张」（材质贴图不在图层栈里也能显示）', JSON.stringify(uvLiveMap));
+
+
 
 
   /* 线框必须按拓扑画：平面上的 4 张四边面 = 12 条边都要出来。
@@ -6210,6 +6330,22 @@ Connections:  {
     const glb = await API.exportPayload('glb');
     const objz = await API.exportPackage('objz', '重名模型');
     const fbxz = await API.exportPackage('fbxz', '重名模型');
+    /* FBX 是二进制：从 zip 里取字节，检查文件头 magic 与版本号 */
+    const fbxPick = () => {
+      const b64 = String((fbxz && fbxz.zip) || '').split(',')[1] || '';
+      const bin = atob(b64), u8 = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
+      const files = window.fflate.unzipSync(u8, {});
+      const key = Object.keys(files).find(k => /\.fbx$/i.test(k));
+      if (!key) return { key: '', head: '', ver: 0 };
+      const b = files[key];
+      return {
+        key,
+        head: new TextDecoder().decode(b.subarray(0, 23)),
+        ver: new DataView(b.buffer, b.byteOffset, b.byteLength).getUint32(23, true)
+      };
+    };
+    const fbxInfo = fbxPick();
     let gltfJson = null;
     try { gltfJson = JSON.parse(gltf.text); } catch (e) {}
     const opened = API.openExport();
@@ -6257,7 +6393,7 @@ Connections:  {
       glbBytes: glb.buffer ? glb.buffer.byteLength : 0,
       objzFiles: objz.files, objzMime: objz.mime, objzSize: objz.size,
       fbxzFiles: fbxz.files, fbxzMime: fbxz.mime, fbxzSize: fbxz.size,
-      fbxHead: (fbxz.texts && fbxz.texts.fbx || '').slice(0, 40),
+      fbxHead: fbxInfo.head, fbxVer: fbxInfo.ver, fbxName: fbxInfo.key,
       objMtl: (objz.texts && objz.texts.mtl) || '',
       opened, tabs, hasName: !!nameInput, calls, r1, r2, r3,
       glbDouble
@@ -6280,8 +6416,10 @@ Connections:  {
     /newmtl/.test(exp.objMtl || ''),
     'OBJ 压缩包：obj + mtl 两个文件', JSON.stringify(exp.objzFiles));
   check(exp.fbxzMime === 'application/zip' && exp.fbxzSize > 100 &&
-    exp.fbxzFiles.indexOf('重名模型.fbx') >= 0 && /^; FBX 7\.4/.test(exp.fbxHead || ''),
-    'FBX 压缩包：ASCII 7.4 模型文件', JSON.stringify({ files: exp.fbxzFiles, head: exp.fbxHead }));
+    exp.fbxzFiles.indexOf('重名模型.fbx') >= 0 &&
+    /^Kaydara FBX Binary/.test(exp.fbxHead || '') && exp.fbxVer === 7400,
+    'FBX 压缩包：二进制 7.4 模型文件（Blender 不认 ASCII）',
+    JSON.stringify({ files: exp.fbxzFiles, head: exp.fbxHead, ver: exp.fbxVer }));
   check(exp.opened === true && exp.hasName === true &&
     ['glb', 'gltf', 'obj', 'stl', 'objz', 'fbxz'].every(k => exp.tabs.indexOf(k) >= 0),
     '导出对话框：文件名输入 + 六种格式页签', JSON.stringify({ opened: exp.opened, tabs: exp.tabs }));
@@ -6337,6 +6475,131 @@ Connections:  {
     o.keys.some(k => k.name === '测试形态键' && k.deltas.length > 0))),
     'OBJ 包附带形态键 sidecar（名字 / 权重 / 位移不丢）',
     JSON.stringify({ files: shapePkg.files, objs: shapePkg.shapes && shapePkg.shapes.objects.length }));
+
+  /* FBX 也要带节点 / 组件贴图，且材质按「对象 × 槽」建：
+   * 以前 FBX 只按槽下标出材质，头模的脸会拿到身体 / 头发的图或直接没图。 */
+  const fbxNodeTex = await page.evaluate(async () => {
+    const API = window.modelDesk, S = window.SeedModel.Scene;
+    const doc = API.getDocument(), node = S.nodeOf(doc);
+    const cv = document.createElement('canvas'); cv.width = 8; cv.height = 8;
+    cv.getContext('2d').fillStyle = '#00ff00';
+    cv.getContext('2d').fillRect(0, 0, 8, 8);
+    const prev = node.surface;
+    node.surface = { map: cv.toDataURL('image/png'), color: '#ffffff' };
+    const d = await API.exportPackage('fbxz', 'FBX节点贴图');
+    node.surface = prev;
+    const b64 = String(d.zip || '').split(',')[1] || '';
+    const bin = atob(b64), u8 = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
+    const files = window.fflate.unzipSync(u8, {});
+    const key = Object.keys(files).find(k => /\.fbx$/i.test(k));
+    const bytes = key ? files[key] : new Uint8Array(0);
+    const txt = new TextDecoder('utf-8').decode(bytes);
+    /* 二进制 FBX 里字符串属性仍是明文，可以直接找材质名 / 贴图路径 */
+    let mats = 0, mapped = 0;
+    try {
+      const obj = new window.THREE.FBXLoader().parse(
+        bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength));
+      obj.traverse(o => {
+        if (!o.isMesh) return;
+        (Array.isArray(o.material) ? o.material : [o.material]).forEach(m => {
+          if (!m) return;
+          mats++;
+          if (m.map) mapped++;
+        });
+      });
+    } catch (e) { /* 结构断言另有 FBXLoader 用例覆盖 */ }
+    return {
+      files: Object.keys(files),
+      tex: /textures\/tex_\d+\.png/.test(txt),
+      mats, mapped
+    };
+  });
+  check(fbxNodeTex.files.some(f => /^textures\/tex_\d+\.png$/.test(f)) && fbxNodeTex.tex &&
+    fbxNodeTex.mats >= 2 && fbxNodeTex.mapped >= 1,
+    'FBX 包：节点 / 组件贴图也导出，材质按对象 × 槽区分', JSON.stringify(fbxNodeTex));
+
+  /* GLB 是唯一能直接带可编辑形态键的导出格式：给网格注入一个形态键后，
+   * GLB 的 primitive.targets 必须真的出现（不是只存在文档里）。 */
+  const glbMorph = await page.evaluate(async () => {
+    const API = window.modelDesk, S = window.SeedModel.Scene;
+    const doc = API.getDocument(), mesh = S.getMesh(doc);
+    const deltas = new Float32Array(mesh.positions.length);
+    for (let i = 0; i < deltas.length; i += 3) deltas[i] = 0.01;
+    const prev = mesh.morphs;
+    mesh.morphs = [{ id: 0, name: 'glb键', weight: 0, deltas: deltas }];
+    const d = await API.exportPayload('glb', 'glb形态键');
+    mesh.morphs = prev;
+    const buf = new Uint8Array(d.buffer), dv = new DataView(d.buffer);
+    const jsonLen = dv.getUint32(12, true);
+    const json = JSON.parse(new TextDecoder().decode(buf.subarray(20, 20 + jsonLen)));
+    let targets = 0;
+    (json.meshes || []).forEach(mm => (mm.primitives || []).forEach(p => { targets += (p.targets || []).length; }));
+    const names = (json.meshes || []).map(mm => (mm.extras && mm.extras.targetNames) || null).filter(Boolean);
+    return { targets, named: names.some(a => a.indexOf('glb键') >= 0) };
+  });
+  check(glbMorph.targets >= 1 && glbMorph.named,
+    'GLB 保留可编辑形态键（primitive.targets + targetNames）', JSON.stringify(glbMorph));
+
+  /* FBX 形态键：BlendShape 变形器 + BlendShapeChannel + Shape 几何三层齐全；
+   * Shape 的 Vertices 必须是**位移**（Blender / three 都按相对量加回基形），
+   * 写成绝对坐标导入后模型会被推飞一倍。 */
+  const fbxMorph = await page.evaluate(async () => {
+    const API = window.modelDesk, S = window.SeedModel.Scene;
+    const doc = API.getDocument(), mesh = S.getMesh(doc);
+    const deltas = new Float32Array(mesh.positions.length);
+    for (let i = 0; i < deltas.length; i += 3) deltas[i] = 0.05;
+    const prev = mesh.morphs;
+    mesh.morphs = [{ id: 0, name: 'fbx键', weight: 0.5, deltas: deltas }];
+    const d = await API.exportPackage('fbxz', 'FBX形态键');
+    mesh.morphs = prev;
+    const b64 = String(d.zip || '').split(',')[1] || '';
+    const bin = atob(b64), u8 = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
+    const files = window.fflate.unzipSync(u8, {});
+    const key = Object.keys(files).find(k => /\.fbx$/i.test(k));
+    const bytes = key ? files[key] : new Uint8Array(0);
+    const ab = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+    const txt = new TextDecoder('utf-8').decode(bytes);
+    /* DeformPercent 是 float64 属性：按字节找名字，名字后紧跟类型字节 'D' 和 8 字节数值。
+     * （不能用字符串下标：名字里有中文，UTF-8 多字节会让下标和字节偏移对不上。） */
+    let deform = 0;
+    const needle = new TextEncoder().encode('DeformPercent');
+    for (let i = 0; i + needle.length <= bytes.length; i++) {
+      let same = true;
+      for (let j = 0; j < needle.length; j++) if (bytes[i + j] !== needle[j]) { same = false; break; }
+      if (same) {
+        const tag = bytes[i + needle.length];
+        if (tag === 0x44) deform = new DataView(ab).getFloat64(i + needle.length + 1, true);
+        break;
+      }
+    }
+    let parsed = 0, perr = '', morphName = false, morphN = 0, delta0 = null;
+    try {
+      const obj = new window.THREE.FBXLoader().parse(ab);
+      obj.traverse(o => {
+        if (!o.isMesh) return;
+        parsed++;
+        if (o.morphTargetDictionary && ('fbx键' in o.morphTargetDictionary)) morphName = true;
+        const list = (o.geometry.morphAttributes || {}).position || [];
+        morphN = Math.max(morphN, list.length);
+        if (list.length && delta0 === null) delta0 = list[0].getX(0);
+      });
+    } catch (e) { perr = String((e && e.stack) || (e && e.message) || e).slice(0, 400); }
+    return {
+      blend: /BlendShape/.test(txt),
+      channel: /BlendShapeChannel/.test(txt),
+      deform: Math.abs(deform - 50) < 1e-3,
+      named: txt.indexOf('\u0000\u0001SubDeformer') >= 0 && txt.indexOf('fbx键') >= 0,
+      indexed: txt.indexOf('Indexes') >= 0 && txt.indexOf('Vertices') >= 0,
+      delta: delta0 != null && Math.abs(delta0 - 0.05) < 1e-4,
+      parsed, perr, morphName, morphN
+    };
+  });
+  check(fbxMorph.blend && fbxMorph.channel && fbxMorph.deform && fbxMorph.named &&
+    fbxMorph.indexed && fbxMorph.delta && fbxMorph.parsed >= 1 && !fbxMorph.perr &&
+    fbxMorph.morphName && fbxMorph.morphN >= 1,
+    'FBX 携带可编辑形态键（BlendShape / Channel / Shape，位移 + 当前权重）', JSON.stringify(fbxMorph));
 
   /* 盒式展开 + 隔离绘制：用一份全新的默认立方体测，避开前面测试挪过的对象 / 换过的网格。
    * 放在最后：newDocument() 会换掉整份文档，前面依赖「两只对象 + 已挪过的相机」的用例
@@ -6558,26 +6821,31 @@ Connections:  {
       }
       return best;
     };
-    /* 与裁剪断言同一口径：贴边 1.5px 内的抗锯齿像素不算溢色 */
-    const inScope = (x, y) => pxPolys.some(poly => inPoly(poly, x, y) || edgeDist(poly, x, y) <= 1.5);
-    let painted = 0, outside = 0;
+    /* 岛填充会沿岛边外铺一圈「过滤留边」（防止线性 / mipmap 采到岛外旧像素发白），
+     * 半径口径与 md-paint.js 的 paintFillRing 一致：max(2, 画布宽 / 256) */
+    const bleed = Math.max(2, Math.round(work.width / 256));
+    const nearIsland = (x, y, pad) => pxPolys.some(poly => inPoly(poly, x, y) || edgeDist(poly, x, y) <= pad);
+    let painted = 0, ring = 0, outside = 0;
     for (let y = 0; y < work.height; y += 2) {
       for (let x = 0; x < work.width; x += 2) {
         const i = (y * work.width + x) * 4;
         /* 目标色 #2b7cd3（43,124,211）：只认蓝色为主的像素，底图灰与旧红笔迹都不算 */
         if (!(px[i + 3] > 40 && px[i + 2] > 140 && px[i + 2] - px[i] > 60 && px[i + 2] - px[i + 1] > 40)) continue;
-        painted++;
-        if (!inScope(x, y)) outside++;
+        if (nearIsland(x, y, 1.5)) painted++;
+        else if (nearIsland(x, y, 1.5 + bleed)) ring++;
+        else outside++;
       }
     }
     return {
-      painted, outside, w: work.width, h: work.height,
+      painted, ring, outside, w: work.width, h: work.height,
       cfg: { color: d.paintState.color, slot: d.paintState.slot, undo: API.getState().undo }
     };
   }, islandPick.polys);
   check(fill.painted > 50 && fill.outside === 0,
-    '岛填充：目标色铺满所选 UV 岛内部，岛外没有像素',
+    '岛填充：目标色铺满所选 UV 岛内部，岛外只有一圈过滤留边',
     JSON.stringify(fill));
+  check(fill.ring > 0,
+    '岛填充沿岛边铺出过滤留边（斜视 / 缩小时不再发白）', 'ring=' + fill.ring);
   check(fill.cfg && fill.cfg.undo === fillUndoBefore + 1,
     '岛填充只产生一条历史（每个材质槽一层）', fillUndoBefore + ' → ' + (fill.cfg ? fill.cfg.undo : '?'));
 
@@ -7290,6 +7558,351 @@ Connections:  {
   check(!pickerX.skip && pickerX.undoBeforeSelect === pickerX.undoAfterSelect,
     '绘制选取工具：只切选择集，不写历史 / 不改贴图',
     JSON.stringify({ undo: [pickerX.undoBeforeSelect, pickerX.undoAfterSelect] }));
+
+  /* P0：UV 编辑器适配材质图层栈
+   * 造两槽网格 + 每槽一张纯色层：切槽后底图 / 可选面 / 图层面板都跟着变；
+   * 单层 solo 与「眼睛」只改预览，不改配置。结束时还原槽、面归属与配置。 */
+  const uvStack = await page.evaluate(async () => {
+    const desk = window.modelDesk, S = window.SeedModel.Scene, M = window.SeedModel.Mesh;
+    const KEY = 'openagi_model_tex_v1';
+    if (!desk.getState().uvOpen) desk.openUVEditor();
+    const d = desk.__debug();
+    const doc = d.doc, node = S.nodeOf(doc), mesh = d.mesh;
+    const saved = {
+      names: doc.materials.slotNames.slice(),
+      ids: (doc.materials.slotIds || []).slice(),
+      colors: (doc.materials.slotColors || []).slice(),
+      maps: (doc.materials.slotMaps || []).slice(),
+      faceSlots: mesh.faceSlots.slice(),
+      tex: localStorage.getItem(KEY)
+    };
+    function colorUrl(color) {
+      const cv = document.createElement('canvas');
+      cv.width = cv.height = 16;
+      const g = cv.getContext('2d');
+      g.fillStyle = color; g.fillRect(0, 0, 16, 16);
+      return cv.toDataURL('image/png');
+    }
+    function mapColor() {
+      const img = d.uv.mapImg;
+      if (!img) return null;
+      const cv = document.createElement('canvas');
+      cv.width = cv.height = 8;
+      const g = cv.getContext('2d');
+      g.drawImage(img, 0, 0, 8, 8);
+      const p = g.getImageData(4, 4, 1, 1).data;
+      return [p[0], p[1], p[2]];
+    }
+    function near(c, r, g, b) {
+      return !!c && Math.abs(c[0] - r) < 45 && Math.abs(c[1] - g) < 45 && Math.abs(c[2] - b) < 45;
+    }
+    let adds = 0;
+    /* 造第二个材质槽，并按「UV 岛」整岛划过去（按面切会把一个岛劈成两槽，
+     * 后面的框选断言会误判成「别的槽也能选中」）。
+     * 再把每个岛重排到网格里：这份文档的 UV 可能来自老资产（六面共用 0–1），
+     * 岛互相重叠时根本点不到「只属于别的槽」的位置，点选断言就没法验证。
+     * 重排只在本测试内生效，结束时会还原。 */
+    const savedUvs = mesh.uvs.slice();
+    const idx = S.addSlot(doc, { node, name: '槽B' });
+    const islands = M.uvIslands(mesh).islands;
+    const groups = islands.length >= 2 ? islands.map(is => is.faces.slice())
+      : mesh.faceSlots.map((_, i) => [i]);
+    if (islands.length >= 2) {
+      for (let j = 0; j < islands.length; j++) {
+        const s = j % 2 === 0 ? 0 : idx;
+        for (let k = 0; k < islands[j].faces.length; k++) mesh.faceSlots[islands[j].faces[k]] = s;
+      }
+    } else {
+      const half = Math.floor(mesh.faceSlots.length / 2);
+      for (let i = 0; i < mesh.faceSlots.length; i++) mesh.faceSlots[i] = i < half ? 0 : idx;
+    }
+    const cols = Math.max(1, Math.ceil(Math.sqrt(groups.length)));
+    const cell = 1 / cols, pad = 0.02;
+    for (let j = 0; j < groups.length; j++) {
+      let u0 = 9, u1 = -9, v0 = 9, v1 = -9;
+      groups[j].forEach(f => {
+        for (let k = mesh.faceOffsets[f]; k < mesh.faceOffsets[f + 1]; k++) {
+          u0 = Math.min(u0, mesh.uvs[k * 2]); u1 = Math.max(u1, mesh.uvs[k * 2]);
+          v0 = Math.min(v0, mesh.uvs[k * 2 + 1]); v1 = Math.max(v1, mesh.uvs[k * 2 + 1]);
+        }
+      });
+      const sc = Math.min(1e9, (cell - pad * 2) / Math.max(1e-6, u1 - u0),
+        (cell - pad * 2) / Math.max(1e-6, v1 - v0));
+      const du = (j % cols) * cell + pad, dv = Math.floor(j / cols) * cell + pad;
+      groups[j].forEach(f => {
+        for (let k = mesh.faceOffsets[f]; k < mesh.faceOffsets[f + 1]; k++) {
+          mesh.uvs[k * 2] = du + (mesh.uvs[k * 2] - u0) * sc;
+          mesh.uvs[k * 2 + 1] = dv + (mesh.uvs[k * 2 + 1] - v0) * sc;
+        }
+      });
+    }
+    M.bump(mesh);
+    const undoMark = desk.getState().undo;
+    if (await d.mix.addLayer(0, colorUrl('#dd2222'), '红层')) adds++;
+    if (await d.mix.addLayer(idx, colorUrl('#22bb44'), '绿层')) adds++;
+    if (await d.mix.addLayer(idx, colorUrl('#2233dd'), '蓝层')) adds++;
+    await d.mix.refreshSlot(0, true);
+    await d.mix.refreshSlot(idx, true);
+    desk.uvCommand('refresh');
+    /* 打开时可能停在别的槽上：先切回槽 0，底图断言才对着红层 */
+    const slotSel0 = document.getElementById('mdUvSlot');
+    if (slotSel0 && Number(slotSel0.value) !== 0) {
+      slotSel0.value = '0';
+      slotSel0.dispatchEvent(new Event('change', { bubbles: true }));
+    }
+    await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+
+    const red = mapColor();
+    const slotSel = document.getElementById('mdUvSlot');
+    const options = Array.from(slotSel.options).map(o => Number(o.value));
+    const rowsAt0 = document.querySelectorAll('#mdUvLayers .md-uvk-lrow').length;
+
+    /* 切到槽 B：底图换色、下拉与图层行跟着换 */
+    slotSel.value = String(idx);
+    slotSel.dispatchEvent(new Event('change', { bubbles: true }));
+    await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+    const blue = mapColor();
+    const stAfter = desk.getState();
+    const rowsB = Array.from(document.querySelectorAll('#mdUvLayers .md-uvk-lrow')).map(e => e.getAttribute('data-uvsolo'));
+
+    /* 全选只命中当前槽 */
+    desk.uvCommand('selNone');
+    desk.uvCommand('selAll');
+    const sel = desk.getState();
+    let curFaces = 0;
+    for (let i = 0; i < mesh.faceSlots.length; i++) if ((mesh.faceSlots[i] | 0) === idx) curFaces++;
+
+    /* 点选其它槽的岛：不能选中。
+     * 找一处「拾取结果确实落在别的槽面」的 UV 点再点 —— UV 岛若互相重叠，
+     * 随便取质心可能点到当前槽的面，那样测的就不是这个规则了。 */
+    desk.uvCommand('selNone');
+    desk.uvCommand('modeShell');
+    desk.uvCommand('fit');
+    const UV = window.SeedUV;
+    const cvEl = document.getElementById('mdUvCanvas');
+    const rect = cvEl.getBoundingClientRect();
+    const view = desk.getState().uvView;
+    let hitOther = null;
+    for (let i = 0; i < mesh.faceSlots.length && !hitOther; i++) {
+      if ((mesh.faceSlots[i] | 0) === idx) continue;
+      let du = 0, dv = 0, dn = 0;
+      for (let k = mesh.faceOffsets[i]; k < mesh.faceOffsets[i + 1]; k++) {
+        du += mesh.uvs[k * 2]; dv += mesh.uvs[k * 2 + 1]; dn++;
+      }
+      du /= dn; dv /= dn;
+      const hit = UV && UV.pickFace ? UV.pickFace(mesh, du, dv) : null;
+      if (hit && (hit.face | 0) === i) hitOther = { u: du, v: dv };
+    }
+    function pointer(type, x, y) {
+      cvEl.dispatchEvent(new PointerEvent(type, {
+        clientX: x, clientY: y, button: 0, buttons: type === 'pointerup' ? 0 : 1,
+        bubbles: true, pointerId: 1, isPrimary: true
+      }));
+    }
+    let marqueeSel = -1;
+    if (hitOther) {
+      const hx = rect.left + (rect.width / 2 + (hitOther.u - view.cu) * view.scale);
+      const hy = rect.top + (rect.height / 2 - (hitOther.v - view.cv) * view.scale);
+      pointer('pointerdown', hx, hy);
+      pointer('pointerup', hx, hy);
+      marqueeSel = desk.getState().uvSelFaces;
+    }
+
+    /* 单层 solo：点行只看这一层，再点回合成（每次点击后行会被重建，必须重新取） */
+    const rowsNow = () => document.querySelectorAll('#mdUvLayers .md-uvk-lrow');
+    const cfgBefore = localStorage.getItem(KEY);
+    let soloColor = null, backColor = null, eyeColor = null, cfgSame = false;
+    if (rowsNow().length >= 2) {
+      rowsNow()[1].click();          /* 绿层（第 2 行） */
+      soloColor = mapColor();
+      rowsNow()[1].click();
+      backColor = mapColor();
+      const eye = rowsNow()[0].querySelector('[data-uvlid]');
+      if (eye) { eye.click(); eyeColor = mapColor(); }
+      const eye2 = rowsNow()[0].querySelector('[data-uvlid]');
+      if (eye2) eye2.click();
+    }
+    cfgSame = localStorage.getItem(KEY) === cfgBefore;
+
+    /* 还原：把本测试推入的历史（层 + 选择）全部撤回，再把两槽配置显式写回空，
+     * 否则合成缓存里那张 16px 贴图会跟着材质进到后面的笔刷测试 */
+    while (desk.getState().undo > undoMark) desk.undo();
+    const key0 = (doc.materials.slotIds && doc.materials.slotIds[0]) || (doc.materials.slotNames && doc.materials.slotNames[0]) || 'slot0';
+    const keyB = (doc.materials.slotIds && doc.materials.slotIds[idx]) || (doc.materials.slotNames && doc.materials.slotNames[idx]) || ('slot' + idx);
+    let storeBefore = {};
+    try { storeBefore = saved.tex ? JSON.parse(saved.tex) : {}; } catch (e) { storeBefore = {}; }
+    d.mix.applyPatch({ key: key0, before: storeBefore[key0] ? JSON.stringify(storeBefore[key0]) : '', after: '' }, 'before');
+    d.mix.applyPatch({ key: keyB, before: '', after: '' }, 'before');
+    await d.mix.refreshSlot(0, true);
+    await d.mix.refreshSlot(idx, true);
+    S.removeSlot(doc, idx, { node });
+    mesh.faceSlots = saved.faceSlots;
+    if (mesh.uvs && mesh.uvs.length === savedUvs.length) {
+      for (let i = 0; i < savedUvs.length; i++) mesh.uvs[i] = savedUvs[i];
+    } else {
+      mesh.uvs = savedUvs;
+    }
+    M.bump(mesh);
+    /* 槽删了但材质数组 / 平涂材质副本不会自动收缩：把测试用的 16px 贴图摘掉，
+     * 别让后面「取最后一张图」的笔刷断言读到它 */
+    function dropTestMaps(list) {
+      (list || []).forEach(function (mm) {
+        if (!mm || !mm.map || !mm.map.image) return;
+        if ((mm.map.image.width || 0) !== 16) return;
+        mm.map = null;
+        if (mm.userData) mm.userData.mdBaseMap = null;
+        mm.needsUpdate = true;
+      });
+    }
+    d.scene.traverse(function (o) {
+      if (o.material) dropTestMaps(Array.isArray(o.material) ? o.material : [o.material]);
+      if (o.userData && o.userData.mdFlatMats) dropTestMaps(o.userData.mdFlatMats);
+    });
+    if (saved.tex == null) localStorage.removeItem(KEY);
+    else localStorage.setItem(KEY, saved.tex);
+    desk.reselect();
+    const sel2 = document.getElementById('mdUvSlot');
+    if (sel2) { sel2.value = '0'; sel2.dispatchEvent(new Event('change', { bubbles: true })); }
+    desk.uvCommand('refresh');
+
+    return {
+      idx, options, rowsAt0, rowsB, red, blue, curFaces, totalFaces: mesh.faceSlots.length,
+      uvSlot: stAfter.uvSlot, selFaces: sel.uvSelFaces, corners: sel.uvSelCorners,
+      marqueeSel, soloColor, backColor, eyeColor, cfgSame
+    };
+  });
+  check(uvStack.options.length === 2 && uvStack.options[1] === uvStack.idx && uvStack.rowsAt0 >= 2,
+    'UV 槽下拉只列当前对象用到的槽（两槽网格 = 两个选项）', JSON.stringify(uvStack.options));
+  check(uvStack.uvSlot === uvStack.idx && uvStack.rowsB.length >= 3,
+    '切槽后当前槽 / 图层面板同步（槽 B = 2 张图片层 + 底座）', JSON.stringify(uvStack.rowsB));
+  check(uvStack.red && uvStack.red[0] > 150 && uvStack.red[1] < 100 &&
+    uvStack.blue && uvStack.blue[2] > 150 && uvStack.blue[1] < 100,
+    'UV 底图按当前槽取图（槽 A 红 → 槽 B 蓝）', JSON.stringify({ red: uvStack.red, blue: uvStack.blue }));
+  check(uvStack.selFaces === uvStack.curFaces && uvStack.curFaces < uvStack.totalFaces,
+    '全选只命中当前槽的面（其它槽不进选择集）',
+    JSON.stringify({ selFaces: uvStack.selFaces, curFaces: uvStack.curFaces, total: uvStack.totalFaces }));
+  check(uvStack.marqueeSel === 0, '点选其它槽的岛不会选中（选择集只收当前槽的面）', String(uvStack.marqueeSel));
+  check(uvStack.soloColor && uvStack.soloColor[1] > 140 && uvStack.soloColor[2] < 130 &&
+    uvStack.backColor && uvStack.backColor[2] > 140 && uvStack.backColor[1] < 130,
+    '图层面板点行 = 只看该层，再点回到合成',
+    JSON.stringify({ solo: uvStack.soloColor, back: uvStack.backColor }));
+  check(uvStack.eyeColor && uvStack.eyeColor[1] > 140 && uvStack.eyeColor[2] < 130 && uvStack.cfgSame,
+    '眼睛只改预览显隐，不写图层配置', JSON.stringify({ eye: uvStack.eyeColor, cfgSame: uvStack.cfgSame }));
+  /* 收尾：关掉 UV 编辑器，别让它浮在最后那张整窗截图上 */
+  await page.evaluate(() => { window.modelDesk.closeUVEditor(); });
+
+  /* 12.9 对象独占槽（纹理归属根治，见 docs/提案-纹理归属-对象槽隔离.md） */
+  const slotOwner = await page.evaluate(() => {
+    const S = window.SeedModel.Scene, M = window.SeedModel.Mesh;
+    const desk = window.modelDesk;
+    const d = desk.__debug();
+    const doc = desk.getDocument();
+    const nodes0 = S.nodesOf(doc).slice();
+    /* 激活对象的 pivot 就是 d.pivot，用它同时验证分配与写入隔离 */
+    const base = S.nodeOf(doc) || nodes0[0];
+    /* 用一个「当前对象确实在用」的槽造撞车，否则 0 槽可能本来就是空的 */
+    const baseSlot = (S.meshSlotsOf(doc, base)[0] != null) ? S.meshSlotsOf(doc, base)[0] : 0;
+    function plane(slot) {
+      const g = new THREE.PlaneGeometry(0.3, 0.3);
+      const m = M.fromBufferGeometry(g, { slot: slot == null ? baseSlot : slot, weld: true, groups: false });
+      g.dispose();
+      return m;
+    }
+    function usedByOthers(id) {
+      const out = {};
+      (S.nodesOf(doc) || []).forEach(n => {
+        if (n.id === id) return;
+        S.meshSlotsOf(doc, n).forEach(s => { out[s] = 1; });
+      });
+      return out;
+    }
+    /* A. 新建带槽网格：isolate 后与所有已有对象不相交，faceSlots 全部落在新槽 */
+    const meshA = plane();
+    const nodeA = S.addMeshNode(doc, { name: 'probe-iso', mesh: meshA, isolate: true });
+    const isoSlots = S.meshSlotsOf(doc, nodeA).slice();
+    const othersA = usedByOthers(nodeA.id);
+    const isoOverlap = isoSlots.filter(s => othersA[s]).length;
+    const isoRemapped = meshA.faceSlots.every(s => isoSlots.indexOf(s) >= 0);
+
+    /* B. 老路径（不 isolate）先撞槽，再用 disjointSlots 迁到独占；再跑一次幂等 */
+    const meshB = plane();
+    const nodeB = S.addMeshNode(doc, { name: 'probe-legacy', mesh: meshB });
+    const legacySlots = S.meshSlotsOf(doc, nodeB).slice();
+    const legacyOverlapBefore = legacySlots.filter(s => usedByOthers(nodeB.id)[s]).length;
+    const movedB = S.disjointSlots(doc, nodeB, legacySlots);
+    const afterSlots = S.meshSlotsOf(doc, nodeB).slice();
+    const legacyOverlapAfter = afterSlots.filter(s => usedByOthers(nodeB.id)[s]).length;
+    const remappedB = meshB.faceSlots.every(s => afterSlots.indexOf(s) >= 0);
+    const again = S.disjointSlots(doc, nodeB, afterSlots);
+    const idempotent = JSON.stringify(again.indices) === JSON.stringify(afterSlots);
+
+    /* C. 迁移：两个 meshRef 共用一个槽 → 拆开；再跑不变 */
+    function sharedDoc() {
+      const one = S.createDoc({ name: 'probe-mig', mesh: plane(0) });
+      S.addMeshNode(one, { name: 'B', mesh: plane(0) });
+      return one;
+    }
+    const md = sharedDoc();
+    const migMoved = S.splitSharedSlots(md);
+    const migSlots = S.nodesOf(md).map(n => S.meshSlotsOf(md, n));
+    const migOverlap = (function () {
+      const seen = {};
+      let bad = 0;
+      migSlots.forEach(list => list.forEach(s => { if (seen[s]) bad++; seen[s] = 1; }));
+      return bad;
+    })();
+    const slotsOnce = md.materials.slotNames.length;
+    const migMoved2 = S.splitSharedSlots(md);
+    const slotsTwice = md.materials.slotNames.length;
+
+    /* D. 同一导入资产（slotGroup 相同）内部共享是有意的，不拆 */
+    const gd = sharedDoc();
+    S.nodesOf(gd).forEach(n => { n.slotGroup = 'asset-probe'; });
+    const groupMoved = S.splitSharedSlots(gd);
+
+    /* E. 写入隔离：owner 不是本对象时一张材质都不写 */
+    const slot = baseSlot;
+    function mapAtPivot(pv, idx) {
+      let out = null, got = false;
+      if (pv && pv.traverse) pv.traverse(o => {
+        if (got || !o.userData || o.userData.mdPart !== 'solid' || !o.material) return;
+        const arr = Array.isArray(o.material) ? o.material : [o.material];
+        if (arr[idx]) { out = arr[idx].map || null; got = true; }
+      });
+      return out;
+    }
+    const tex = new THREE.DataTexture(new Uint8Array([255, 0, 0, 255]), 1, 1);
+    tex.needsUpdate = true;
+    const prevMap = mapAtPivot(d.pivot, slot);
+    const blockedApplied = d.store.applySlotTexture(slot, tex, { owner: '__not_this_node__' });
+    const ownedApplied = d.store.applySlotTexture(slot, tex, { owner: base.id });
+    d.store.applySlotTexture(slot, prevMap, { owner: base.id });
+    if (tex.dispose) tex.dispose();
+
+    /* 清理：只摘节点，槽数组留给后续测试当空槽（不影响视口） */
+    S.removeNode(doc, nodeA.id);
+    S.removeNode(doc, nodeB.id);
+
+    return {
+      isoOverlap, isoRemapped, legacyOverlapBefore, legacyOverlapAfter, remappedB,
+      movedB: movedB.indices.length, idempotent,
+      migMoved, migMoved2, slotsOnce, slotsTwice, migOverlap, groupMoved,
+      blockedApplied, ownedApplied
+    };
+  });
+  check(slotOwner.isoOverlap === 0 && slotOwner.isoRemapped,
+    '添加带槽网格默认独占：新对象与已有对象槽下标不相交', JSON.stringify(slotOwner));
+  check(slotOwner.legacyOverlapBefore > 0 && slotOwner.legacyOverlapAfter === 0 && slotOwner.remappedB,
+    '撞槽网格经 disjointSlots 迁到独占槽且 faceSlots 跟着重映射', JSON.stringify(slotOwner));
+  check(slotOwner.idempotent && slotOwner.movedB > 0,
+    'disjointSlots 再跑一次不新增槽（幂等）', JSON.stringify(slotOwner));
+  check(slotOwner.migMoved > 0 && slotOwner.migMoved2 === 0 &&
+    slotOwner.slotsOnce === slotOwner.slotsTwice && slotOwner.migOverlap === 0,
+    '老文档迁移：共享槽拆成对象独占，槽数只增不减且幂等', JSON.stringify(slotOwner));
+  check(slotOwner.groupMoved === 0,
+    '同一资产 slotGroup 的内部材质共享不拆（GLB 多对象一套 UV）', JSON.stringify(slotOwner));
+  check(slotOwner.blockedApplied === 0 && slotOwner.ownedApplied > 0,
+    'applySlotTexture 按 owner 写入：别人的槽一张材质都不写', JSON.stringify(slotOwner));
 
   /* 13. 截图（整窗 + 视口） */
   try {

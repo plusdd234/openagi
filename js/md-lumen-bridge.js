@@ -887,8 +887,33 @@
       : '<span class="md-md-none">存过之后这里会出现你的脸</span>';
 
     var curW = Math.round(Number(ws[cur]) || 0);
+    /* 眉毛粗细：缺项 / 非法值都当 50（⚠ 不能写 `|| 50`，那会把 0 也变成 50） */
+    var browV = p.browThick == null ? 50 : Math.round(Number(p.browThick));
+    if (!isFinite(browV)) browV = 50;
+    browV = Math.max(0, Math.min(100, browV));
 
     return [
+      /* ---- 色彩调整：肤色 / 瞳孔颜色 / 眉毛粗细 ----
+       * 放在面板最前面：这三项是「一眼要看到」的外观参数，埋到 8 段之后
+       * 用户根本找不到（实测截图里只看到表情 / 形态键）。
+       * 三个参数都走 shader uniform（不重绘贴图），所以视口实时可见、也不破坏原图。
+       * 肤色色块 ≈ **目标肤色**（白 = 原色）；瞳孔色块默认显示贴图原本的亮蓝，
+       * 点一下才启用换色（params.irisColor 为空 = 不改）。 */
+      '<div class="md-md-sec"><div class="md-md-h">色彩调整<em>肤色 · 瞳孔 · 眉毛粗细 · 实时</em>' +
+        '<button type="button" class="md-md-clr" data-md-cev="looksRst"' +
+          ' title="肤色回到白色 / 瞳孔恢复原色 / 眉毛回到 50">复位</button></div>',
+      '<label class="md-comp-field wide"><span>肤色</span>',
+      '<input type="color" data-md-cev="skinColor" value="' + esc0(p.skinColor || '#ffffff') + '"' +
+        ' title="白色 = 原始肤色"></label>',
+      '<label class="md-comp-field wide"><span>瞳孔颜色</span>',
+      '<input type="color" data-md-cev="irisColor" value="' + esc0(p.irisColor || '#8099ee') + '"' +
+        ' title="' + (p.irisColor ? '当前已改色 · 点色块可继续调' : '默认 = 贴图原色 · 点一下启用换色') + '"></label>',
+      '<div class="md-shape-row">' +
+        '<span class="md-shape-name">眉毛粗细</span>' +
+        '<input type="range" data-md-cev="browThick" min="0" max="100" step="1" value="' + browV + '">' +
+        '<input type="number" class="md-md-num md-shape-num" data-md-cev="browThick" min="0" max="100"' +
+          ' step="1" value="' + browV + '"></div>',
+      '</div>',
       '<div class="md-md-sec"><div class="md-md-h">表情<em>一组键一起动</em></div>',
       '<div class="md-md-exprs">' + expr + '</div></div>',
       '<div class="md-md-sec"><div class="md-md-h">形态键<em>' + (cache ? cache.morphs.length : 0) + ' 个 · 可叠加</em></div>',
@@ -1110,6 +1135,31 @@
     if (ev.type === 'click' && ev.act === 'mineDel') {
       p.mine = (p.mine || []).filter(function (x) { return !x || x.id !== ev.value; });
       return 'full';
+    }
+
+    /* ---- 外观：肤色 / 瞳孔颜色 / 眉毛粗细 ----
+     * 颜色都返回 'preview'：色板自己就是最新值，重铺 DOM 只会把正在拖的拾色器关掉。
+     * 眉毛粗细沿用捏脸的粒度（input → preview / change → full）。 */
+    if (ev.type === 'click' && ev.act === 'looksRst') {
+      /* 色板没法自己回到「不改」：瞳孔的默认态是空串（用贴图原色），
+       * 只有复位按钮能表达这件事，所以这个按钮是外观段的必需品。 */
+      p.skinColor = '#ffffff';
+      p.irisColor = '';
+      p.browThick = 50;
+      return 'full';
+    }
+    if ((ev.type === 'input' || ev.type === 'change') &&
+        (ev.act === 'skinColor' || ev.act === 'irisColor')) {
+      var cv = String(ev.value || '');
+      if (!/^#[0-9a-f]{6}$/i.test(cv)) return '';
+      p[ev.act] = cv.toLowerCase();
+      return 'preview';
+    }
+    if ((ev.type === 'input' || ev.type === 'change') && ev.act === 'browThick') {
+      var bt = Math.round(Number(ev.value));
+      if (!isFinite(bt)) return '';
+      p.browThick = Math.max(0, Math.min(100, bt));
+      return ev.type === 'input' ? 'preview' : 'full';
     }
 
     /* ---- 捏脸 ----
@@ -1726,6 +1776,140 @@
     '}'
   ].join('\n');
 
+  /* ---- 外观：肤色 / 瞳孔（虹膜）颜色 / 眉毛粗细 ----
+   * 与捏脸同一套注入机制：片元在 map_fragment 之后调用 l3Looks(基础色, 资产系静止坐标)。
+   * ⚠ 这几段**不能**并进 SHAPE_SEL_FRAG：探针要求那几块与流明源码逐字节相同；
+   *   它是独立的第三段，只服务建模 App 的组件面板，全部默认值（白 / 关 / 50）= 不改变画面。
+   *
+   * 阈值都是在原图上实测的（肤色 sat≈0.075 / lum≈0.93、虹膜 lum≈0.57、眉色 lum≈0.24），
+   * 而贴图按 sRGB 解码进着色器 —— 所以先幂回编码空间（≈sRGB）再比，数字才对得上。
+   * 眉带的三维门控来自流明自己的区划表（apps/lumen3d/app.js 的 REGION_DEFS）：
+   *   t 0.36–0.50 / |x| 0.015–0.085 / z > 0.045；实测眉笔画在 t≈0.40、z≈0.064。 */
+  var LOOKS_FRAG = [
+    'uniform vec3 l3SkinTint;',
+    'uniform vec3 l3IrisTint;',
+    'uniform float l3IrisOn;',
+    'uniform float l3BrowK;',
+    /* 眉笔画 = 暗。alpha<0.25 的样本（UV 岛外）一律「不是眉」——
+     * 否则补边时会从岛外把一片黑边吸进来。
+     * 阈值按资产的眉色（76,55,69 → e 空间亮度≈0.53）定：0.30–0.55 时眉笔只算 0.08，
+     * 补边几乎没效果；放宽到 0.40–0.62 才能让整笔参与加粗 / 变细。 */
+    'float l3Ink(vec4 c) {',
+    '  if (c.a < 0.25) return 0.0;',
+    '  vec3 e = pow(max(c.rgb, vec3(0.0)), vec3(0.4545));',
+    '  return 1.0 - smoothstep(0.40, 0.62, dot(e, vec3(0.299, 0.587, 0.114)));',
+    '}',
+    'void l3InkAdd(vec4 c, inout float hi, inout vec3 deep) {',
+    '  float k = l3Ink(c);',
+    '  if (k > hi) { hi = k; deep = c.rgb; }',
+    '}',
+    'void l3InkCut(vec4 c, inout float lo) {',
+    '  float k = l3Ink(c);',
+    '  if (k < lo) lo = k;',
+    '}',
+    'vec3 l3Looks(vec3 base, vec3 rest) {',
+    '  float t = clamp((rest.y - l3Bounds.x) * l3Bounds.z, 0.0, 1.0);',
+    '  float H = 1.0 / max(l3Bounds.z, 1e-6);',
+    '  float w = max(l3HalfW(t), 0.020) * (H / 0.202114);',
+    '  float au = abs(rest.x / w);',
+    '  float v = l3V(t);',
+    '  vec3 e = pow(max(base, vec3(0.0)), vec3(0.4545));',
+    '  float lumE = dot(e, vec3(0.299, 0.587, 0.114));',
+    '  float mxE = max(max(e.r, e.g), e.b);',
+    '  float mnE = min(min(e.r, e.g), e.b);',
+    '  float sat = mxE > 1e-4 ? (mxE - mnE) / mxE : 0.0;',
+    /* 纯白（眼白 / 牙 / 贴纸高光）保留原色 —— 深肤色的人眼白不该变棕。
+     * 实测皮肤 (255,240,236) 的最小通道 0.925、眼白是纯 255，用最小通道分得开；
+     * 几何掩码做不到这件事：眼区椭圆在原图上盖到眉毛，嘴区椭圆盖到下巴，
+     * 直接排除会在脸上留下两块褪色的斑（实测截图里非常明显）。 */
+    '  float whiteM = smoothstep(0.955, 0.992, mnE);',
+    /* 肤色：只动「低饱和 + 高亮度」的皮肤。唇 / 眼睑跟着一起变深是对的（深肤色的人
+     * 唇色也深），睫毛与眼线是暗的、虹膜是蓝的，分别被亮度 / 饱和度挡住。 */
+    '  float skinM = (1.0 - smoothstep(0.28, 0.45, sat)) * smoothstep(0.62, 0.80, lumE)',
+    '    * (1.0 - whiteM);',
+    '  vec3 skinL = pow(max(l3SkinTint, vec3(0.0)), vec3(2.2));',
+    '  base *= mix(vec3(1.0), skinL, skinM);',
+    /* 瞳孔（虹膜）：只取眼球中心那一小块（收紧的椭圆），保亮度换色（暗部 / 高光不动）。
+     * ⚠ 不能只用 l3EyeSkinMask：那个椭圆一直盖到眉毛，原图的「眼影 / 额前暗部」
+     *   是同一族蓝灰色，只按颜色分不开 —— 实测整片眼影会被染成绿色（截图验证）。
+     *   所以再乘一个以眼球中心为心的紧椭圆：横向 0.115 / 纵向 0.058（au,v 单位），
+     *   虹膜在其中，眼影在上方 / 内侧被挡在外面。 */
+    '  if (l3IrisOn > 0.001) {',
+    '    float duI = (au - L3_EYE_UC) / 0.115;',
+    '    float dvI = (v - (L3_EYE_VC - 0.006)) / 0.058;',
+    '    float irisShape = 1.0 - smoothstep(0.70, 1.05, duI * duI + dvI * dvI);',
+    '    float irisM = irisShape',
+    '      * smoothstep(0.02, 0.10, e.b - e.r)',
+    '      * smoothstep(0.16, 0.30, lumE)',
+    '      * (1.0 - smoothstep(0.74, 0.90, lumE));',
+    '    float tl = max(dot(l3IrisTint, vec3(0.299, 0.587, 0.114)), 0.08);',
+    '    vec3 irisCol = pow(max(l3IrisTint, vec3(0.0)), vec3(2.2)) * clamp(lumE / tl, 0.35, 1.70);',
+    '    base = mix(base, irisCol, clamp(irisM * l3IrisOn, 0.0, 1.0));',
+    '  }',
+    '  return base;',
+    '}'
+  ].join('\n');
+
+  /* 外观的「眉毛段」只能注入到 `#include <map_fragment>` 之后 —— 那之前 map / vUv
+   * 还没声明（three 的 map_pars_fragment 在片元主体里），函数体里引用会编译失败。
+   * 所以它是独立的一小段语句，由 App 原样贴在 diffuseColor 已含贴图的位置。
+   * 3D 眉带门控 + UV 八方向形态学：正向补一层、负向削一层（两件事用不同半径）。 */
+  var LOOKS_MAIN = [
+    '{',
+    '  vec3 l3b = l3Looks( diffuseColor.rgb, vL3Rest );',
+    '  if (abs(l3BrowK) > 0.002) {',
+    '    float bt = clamp((vL3Rest.y - l3Bounds.x) * l3Bounds.z, 0.0, 1.0);',
+    '    float browM = smoothstep(0.360, 0.385, bt) * (1.0 - smoothstep(0.465, 0.500, bt))',
+    '      * smoothstep(0.010, 0.022, abs(vL3Rest.x))',
+    '      * (1.0 - smoothstep(0.086, 0.100, abs(vL3Rest.x)))',
+    '      * smoothstep(0.030, 0.046, vL3Rest.z);',
+    /* ⚠ 不能再用 l3EyeSkinMask 避让：那个椭圆在原图上盖到眉毛（贴图 v 与 l3V 不是
+     * 同一套锚点），乘上去等于把整条眉关掉。眼线靠下面的 t 下界挡（眼线 t≈0.352）。 */
+    '    if (browM > 0.002) {',
+    /* 加粗与变细用两个不同半径：加粗要扩出去（0.008 ≈ 16 texel），
+     * 变细只吃贴边的一圈（0.0045）—— 同一个半径做两件事会导致
+     * 「调粗只粗一点、调细直接整条消失」。 */
+    '      vec4 c0 = texture2D(map, vUv);',
+    '      float bInk = l3Ink(c0);',
+    '      float addRad = 0.0080 * max(l3BrowK, 0.0);',
+    '      float cutRad = 0.0045 * max(-l3BrowK, 0.0);',
+    '      if (addRad > 0.0002) {',
+    '        float dg = addRad * 0.70711;',
+    '        float hi = bInk;',
+    '        vec3 deep = l3b;',
+    '        l3InkAdd(texture2D(map, vUv + vec2(addRad, 0.0)), hi, deep);',
+    '        l3InkAdd(texture2D(map, vUv - vec2(addRad, 0.0)), hi, deep);',
+    '        l3InkAdd(texture2D(map, vUv + vec2(0.0, addRad)), hi, deep);',
+    '        l3InkAdd(texture2D(map, vUv - vec2(0.0, addRad)), hi, deep);',
+    '        l3InkAdd(texture2D(map, vUv + vec2(dg, dg)), hi, deep);',
+    '        l3InkAdd(texture2D(map, vUv + vec2(-dg, dg)), hi, deep);',
+    '        l3InkAdd(texture2D(map, vUv + vec2(dg, -dg)), hi, deep);',
+    '        l3InkAdd(texture2D(map, vUv + vec2(-dg, -dg)), hi, deep);',
+    '        float add = clamp(hi - bInk, 0.0, 1.0) * l3BrowK;',
+    '        l3b = mix(l3b, deep, clamp(browM * add, 0.0, 1.0));',
+    '      }',
+    '      if (cutRad > 0.0002) {',
+    '        float dg = cutRad * 0.70711;',
+    '        float lo = bInk;',
+    '        l3InkCut(texture2D(map, vUv + vec2(cutRad, 0.0)), lo);',
+    '        l3InkCut(texture2D(map, vUv - vec2(cutRad, 0.0)), lo);',
+    '        l3InkCut(texture2D(map, vUv + vec2(0.0, cutRad)), lo);',
+    '        l3InkCut(texture2D(map, vUv - vec2(0.0, cutRad)), lo);',
+    '        l3InkCut(texture2D(map, vUv + vec2(dg, dg)), lo);',
+    '        l3InkCut(texture2D(map, vUv + vec2(-dg, dg)), lo);',
+    '        l3InkCut(texture2D(map, vUv + vec2(dg, -dg)), lo);',
+    '        l3InkCut(texture2D(map, vUv + vec2(-dg, -dg)), lo);',
+    '        vec4 sr = texture2D(map, vec2(0.60, 0.66));',
+    '        vec3 skinRef = sr.a > 0.25 ? sr.rgb * pow(max(l3SkinTint, vec3(0.0)), vec3(2.2)) : l3b;',
+    '        float cut = clamp(bInk - lo, 0.0, 1.0) * (-l3BrowK);',
+    '        l3b = mix(l3b, skinRef, clamp(browM * cut, 0.0, 1.0));',
+    '      }',
+    '    }',
+    '  }',
+    '  diffuseColor.rgb = l3b;',
+    '}'
+  ].join('\n');
+
   /* ---- 捏脸：运行时换算（JS 镜像，与 tools/lumen3d-rig-check.js 同源） ---- */
   var SHAPE_INDEX = {};
   SHAPE_DEFS.forEach(function (d, i) { SHAPE_INDEX[d.key] = i; });
@@ -1752,6 +1936,28 @@
       else if (s === 2) q[2] = v; else q[3] = v;
     });
     return out;
+  }
+
+  /* 外观参数（纯数据）→ App 侧的 uniform 值：
+   *   skin  肤色 tint（0–1，白 = 原色）
+   *   iris  虹膜 tint；irisOn = 用户是否改过（空串 = 用贴图原色）
+   *   browK 眉毛粗细 -1…+1（0 = 原样；面板 0–100 的 50） */
+  function hexRgb(hex, dflt) {
+    var m = /^#?([0-9a-f]{6})$/i.exec(String(hex || ''));
+    if (!m) return dflt;
+    var n = parseInt(m[1], 16);
+    return [(n >> 16 & 255) / 255, (n >> 8 & 255) / 255, (n & 255) / 255];
+  }
+  function shapeLooks(p) {
+    var prm = p || {};
+    var bt = prm.browThick == null ? 50 : Number(prm.browThick);
+    if (!isFinite(bt)) bt = 50;
+    return {
+      skin: hexRgb(prm.skinColor || '#ffffff', [1, 1, 1]),
+      iris: hexRgb(prm.irisColor || '#8099ee', [0.502, 0.6, 0.933]),
+      irisOn: !!prm.irisColor,
+      browK: (clamp(bt, 0, 100) - 50) / 50
+    };
   }
 
   /* 资产系的 y 范围（l3Bounds：x = minY, z = 1/H）。 */
@@ -1967,7 +2173,13 @@
         mine: [],
         /* 捏脸：20 个脸型参数，0–100、50 = 原始。缺项 = 50（shapePack 兜底），
          * 所以这里只存**改过的键**，原始脸在 params 里是一个空对象。 */
-        shape: {}
+        shape: {},
+        /* 外观：走 shader uniform，不改贴图本身（原图随时可回）。
+         *   skinColor 白 = 原色；browThick 50 = 原样；
+         *   irisColor 空串 = 用贴图原本的虹膜色 —— 只有用户真的点过色块才换色。 */
+        skinColor: '#ffffff',
+        irisColor: '',
+        browThick: 50
       };
     },
     /* 运行时锚点：眼睛在哪（本地坐标）。
@@ -1997,7 +2209,13 @@
         presets: SHAPE_PRESETS.map(function (x) { return { name: x.name, values: x.values }; })
       };
     },
-    shapeGlsl: function () { return { vert: SHAPE_VERT_HEAD, frag: SHAPE_SEL_FRAG }; },
+    /* frag 是两段拼起来的：前段与流明逐字节相同（探针守卫），后段是建模 App 专属的外观着色。
+     * look 是「眉毛段」，必须由 App 贴在 map_fragment 之后（那里才声明了 map / vUv）；
+     * App 侧按 look 是否存在来判断这份组件要不要外观参数。 */
+    shapeGlsl: function () {
+      return { vert: SHAPE_VERT_HEAD, frag: SHAPE_SEL_FRAG + '\n' + LOOKS_FRAG, look: LOOKS_MAIN };
+    },
+    shapeLooks: shapeLooks,
     shapeBounds: shapeBounds,
     shapeOrigin: shapeOrigin,
     shapePack: shapePack,
