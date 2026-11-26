@@ -825,6 +825,35 @@
 }
 .tps-embed-note.hidden { display: none; }
 
+/* ---------- 内嵌网页的固定坞 ----------
+ * webview 不能挂在窗口节点里：桌面壳切 App 会把整个窗口搬进 / 搬出 #deskAppHost，
+ * <webview> 跟着祖先换父节点时 Electron 会销毁 guest 重新加载（登录态与生成中的页面全丢）。
+ * 所以它挂在这个坞里（#deskAppCanvas 的常驻子节点），由 app.js 按 .tps-embed-host
+ * 的位置铺上去；窗口不在 App 页时坞被挪到屏幕外，尺寸仍保持整屏 —— 视口一旦变成 0，
+ * 助手的所有坐标点击都会落空。 */
+.tps-embed-dock {
+  position: absolute;
+  left: -20000px;
+  top: 0;
+  width: 100vw;
+  height: 100vh;
+  z-index: 24;
+  overflow: hidden;
+  background: #fff;
+}
+.tps-embed-dock .tps-embedview { display: flex; width: 100%; height: 100%; border: 0; }
+
+/* 内嵌模式：网页独占窗口。Tripo Studio 是宽屏布局，保留侧栏 / 检查器 / 时间线会把
+ * 视口压到 900px 以内导致整页裁切；这里统一收起编辑器外壳，让 webview 拿到整宽。 */
+.tps-app.is-embed .tps-rail,
+.tps-app.is-embed .tps-side,
+.tps-app.is-embed .tps-inspect,
+.tps-app.is-embed .tps-stagebar,
+.tps-app.is-embed .tps-stagefoot,
+.tps-app.is-embed .tps-timeline { display: none; }
+.tps-app.is-embed .tps-stage { min-width: 0; }
+.tps-app.is-embed .tps-viewport { min-width: 0; }
+
 /* ---------- 响应式：只在窄窗口下隐藏检查器 / 压缩侧栏 ---------- */
 @media (max-width: 1180px) {
   .tps-app .tps-inspect { display: none; }

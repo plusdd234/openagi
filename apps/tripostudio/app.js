@@ -79,7 +79,7 @@
       panel: 'image',
       selId: '',
       assets: [],
-      image: { prompt: '', mode: 'auto', ratio: '1:1', timeout: 240 },
+      image: { prompt: '', mode: 'auto', ratio: '1:1', model: '', count: 1, timeout: 240 },
       model: { mode: 'smart', version: 'P2.0', topology: '', faceCount: 0, count: 1, format: '', timeout: 420, multi: false },
       tex: { prompt: '', tile: 2, roughness: 0.62, metalness: 0, fromModel: true, timeout: 240 },
       stage: { grid: true, rotate: false, mat: 'texture', bg: 'studio' },
@@ -235,7 +235,7 @@
     showToken: 0,
     /* 内嵌 Tripo 网页。supported = 桌面外壳；bridge = 助手报告支持内嵌（CDP 端口已开）。
        只有两者同时成立才会显示「内嵌」按钮；否则所有流程保持原来的外部 Edge 逻辑。 */
-    embed: { supported: false, bridge: false, on: false, ready: false, wv: null }
+    embed: { supported: false, bridge: false, on: false, ready: false, wv: null, zoom: 1, dock: null, ro: null, syncTimer: 0, bound: false }
   };
   var E = {};
   var viewport2d = null;
@@ -258,6 +258,9 @@
           });
         }
       });
+      // 生图数量只允许 1–4；模型留空表示沿用页面当前设置
+      s.image.count = [1, 2, 3, 4].indexOf(Number(s.image.count)) >= 0 ? Number(s.image.count) : 1;
+      s.image.model = typeof s.image.model === 'string' ? s.image.model : '';
       if (parsed.stage && typeof parsed.stage === 'object') {
         Object.keys(s.stage).forEach(function (f) {
           if (parsed.stage[f] !== undefined && parsed.stage[f] !== null) s.stage[f] = parsed.stage[f];
@@ -874,6 +877,7 @@
       }
       return;
     }
+    bindEmbedDock();
     renderEmbedButton();
   }
 
@@ -887,9 +891,84 @@
     if (E.embedState) E.embedState.textContent = text;
   }
 
+  /* 内嵌页必须挂在「从不搬动」的节点上。
+   * 桌面壳切 App 时会把整个窗口节点搬进 / 搬出 #deskAppHost，而 <webview> 跟着
+   * 祖先节点换父节点时，Electron 会销毁 guest 并重新加载 —— 表现就是切一次标签
+   * 浏览器「重启」一次，登录态和正在生成的页面全丢。
+   * 所以把 webview 挂到 #deskAppCanvas 下的固定坞里，再按 .tps-embed-host 的位置铺上去；
+   * 坞本身只在这个画布里移动，不会被桌面壳搬走。 */
+  function ensureEmbedDock() {
+    if (RT.embed.dock && RT.embed.dock.isConnected) return RT.embed.dock;
+    var canvas = document.getElementById('deskAppCanvas');
+    if (!canvas) return null;
+    var d = document.createElement('div');
+    d.className = 'tps-embed-dock';
+    d.setAttribute('data-role', 'embedDock');
+    canvas.appendChild(d);
+    RT.embed.dock = d;
+    return d;
+  }
+
+  function syncEmbedDock() {
+    var dock = RT.embed.dock;
+    if (!dock || !dock.isConnected) return;
+    var canvas = dock.parentElement;
+    var host = E.embedHost;
+    var win = E.body ? E.body.closest('.os-win') : null;
+    var mounted = !!(win && win.parentElement && win.parentElement.id === 'deskAppHost' && !win.classList.contains('hidden'));
+    var active = mounted && !!RT.embed.on && !!host &&
+      !(E.embed && (E.embed.classList.contains('hidden') || E.embed.classList.contains('is-off')));
+    if (!active) {
+      /* 窗口不在 App 页 / 内嵌收起：把坞挪到屏幕外并保持整屏尺寸。
+         只藏不缩：视口一旦变成 0，助手的所有坐标点击都会落空。 */
+      dock.style.left = '-20000px';
+      dock.style.top = '0px';
+      dock.style.width = '100vw';
+      dock.style.height = '100vh';
+      return;
+    }
+    /* 用 offset 链而不是 getBoundingClientRect：App 页翻页是 rotateY 透视动画，
+     * 投影后的矩形不能直接相减（实测中途会偏出上千像素）。offset 与 transform 无关，
+     * 坞和窗口又在对同一平面上，翻页过程中也始终贴合。 */
+    var x = 0, y = 0, n = host, stop = canvas;
+    while (n && n !== stop) { x += n.offsetLeft; y += n.offsetTop; n = n.offsetParent; }
+    if (n !== stop || !host.offsetWidth || !host.offsetHeight) return;
+    dock.style.left = x + 'px';
+    dock.style.top = y + 'px';
+    dock.style.width = host.offsetWidth + 'px';
+    dock.style.height = host.offsetHeight + 'px';
+  }
+
+  function scheduleEmbedDock() {
+    if (RT.embed.syncTimer) return;
+    RT.embed.syncTimer = requestAnimationFrame(function () {
+      RT.embed.syncTimer = 0;
+      syncEmbedDock();
+    });
+  }
+
+  function bindEmbedDock() {
+    if (RT.embed.bound) return;
+    RT.embed.bound = true;
+    window.addEventListener('resize', scheduleEmbedDock);
+    /* 切 App / 回桌面时窗口节点会被搬走或改尺寸：先对齐一次，等翻页动画走完再补两次 */
+    ['openagi:app-mounted', 'openagi:app-restored'].forEach(function (name) {
+      window.addEventListener(name, function () {
+        scheduleEmbedDock();
+        setTimeout(syncEmbedDock, 320);
+        setTimeout(syncEmbedDock, 640);
+      });
+    });
+    if (window.ResizeObserver) {
+      RT.embed.ro = new ResizeObserver(scheduleEmbedDock);
+      if (E.embedHost) RT.embed.ro.observe(E.embedHost);
+    }
+  }
+
   function createWebview() {
     if (RT.embed.wv && RT.embed.wv.isConnected) return RT.embed.wv;
-    if (!E.embedHost) return null;
+    var dock = ensureEmbedDock();
+    if (!dock) return null;
     var wv = document.createElement('webview');
     wv.className = 'tps-embedview';
     /* 分区由主进程白名单放行：登录态独立于「浏览器」App，下载落到 tripo_out。
@@ -911,8 +990,12 @@
       RT.embed.ready = true;
       embedState('已就绪');
       if (E.embedNote) E.embedNote.classList.add('hidden');
+      scheduleEmbedZoom();
     });
-    wv.addEventListener('did-stop-loading', function () { if (RT.embed.ready) embedState('已就绪'); });
+    wv.addEventListener('did-stop-loading', function () {
+      if (RT.embed.ready) embedState('已就绪');
+      scheduleEmbedZoom();
+    });
     wv.addEventListener('did-fail-load', function (ev) {
       if (ev && ev.errorCode === -3) return; // 主动跳转打断的加载，不算失败
       embedState('加载失败');
@@ -921,9 +1004,10 @@
         E.embedNote.classList.remove('hidden');
       }
     });
-    E.embedHost.appendChild(wv);
+    dock.appendChild(wv);
     RT.embed.wv = wv;
     if (E.embedNote) E.embedNote.classList.add('hidden');
+    syncEmbedDock();
     return wv;
   }
 
@@ -945,6 +1029,27 @@
     });
   }
 
+  /* 内嵌页按宿主宽度自适应：Tripo Studio 是宽屏布局，窗口不够宽时整页会被横向裁切。
+     宿主宽度 ≥ 1280 用 1:1；更窄时等比缩小（最低 0.6）。只有桌面 webview 支持
+     setZoomFactor，浏览器环境自动跳过。 */
+  var embedZoomTimer = 0;
+  function fitEmbedZoom() {
+    var wv = RT.embed.wv;
+    if (!wv || typeof wv.setZoomFactor !== 'function') return;
+    var w = E.embedHost ? E.embedHost.clientWidth : 0;
+    if (!w) return;
+    var k = w >= 1280 ? 1 : Math.max(0.6, Math.round((w / 1280) * 100) / 100);
+    if (Math.abs((RT.embed.zoom || 1) - k) < 0.01) return;
+    try {
+      wv.setZoomFactor(k);
+      RT.embed.zoom = k;
+    } catch (e) { /* 老版本 webview 没有 zoom，保持原样 */ }
+  }
+  function scheduleEmbedZoom() {
+    clearTimeout(embedZoomTimer);
+    embedZoomTimer = setTimeout(fitEmbedZoom, 120);
+  }
+
   /* 收起用 is-off（visibility），不用 display:none：webview 一旦没有尺寸，
      guest 会白屏，登录态和正在生成的页面都会跟着出问题。 */
   function showEmbed(on) {
@@ -958,14 +1063,18 @@
     }
     RT.embed.on = !!on;
     renderEmbedButton();
+    if (E.app) E.app.classList.toggle('is-embed', !!on);
     if (!E.embed) return;
     if (on) {
       E.embed.classList.remove('hidden');
       E.embed.classList.remove('is-off');
       createWebview();
+      scheduleEmbedZoom();
+      scheduleEmbedDock();
       log('内嵌 Tripo 页面已打开');
     } else {
       E.embed.classList.add('is-off');
+      scheduleEmbedDock();
       log('已切回编辑器（内嵌页面保持运行）');
     }
   }
@@ -1082,25 +1191,34 @@
         signal: signal,
         timeoutSec: S.image.timeout,
         ratio: S.image.ratio,
-        mode: S.image.mode === 'auto' ? '' : S.image.mode
+        mode: S.image.mode === 'auto' ? '' : S.image.mode,
+        version: S.image.model || '',
+        count: Number(S.image.count) || 1
       });
-      var a = {
-        kind: 'image',
-        url: r.url,
-        file: r.file || '',
-        name: r.file || '生成图像',
-        prompt: prompt,
-        meta: {
-          source: 'tripo-web',
-          ratio: S.image.ratio,
-          mode: S.image.mode,
-          refs: refs.length,
-          durationMs: Date.now() - t0
-        }
-      };
-      addAsset(a);
-      log('图像生成完成 · ' + fmtDur(Date.now() - t0));
-      toast('图像已生成并载入编辑器');
+      var results = (r.results && r.results.length) ? r.results : [{ url: r.url, file: r.file }];
+      var firstId = '';
+      results.forEach(function (it, i) {
+        var a = addAsset({
+          kind: 'image',
+          url: it.url,
+          file: it.file || '',
+          name: it.file || ('生成图像' + (results.length > 1 ? ' ' + (i + 1) : '')),
+          prompt: prompt,
+          meta: {
+            source: 'tripo-web',
+            ratio: S.image.ratio,
+            mode: S.image.mode,
+            model: S.image.model || '',
+            count: results.length,
+            refs: refs.length,
+            durationMs: Date.now() - t0
+          }
+        }, { select: false });
+        if (!firstId) firstId = a.id;
+      });
+      if (firstId) await selectAsset(firstId);
+      log('图像生成完成 · ' + results.length + ' 张 · ' + fmtDur(Date.now() - t0));
+      toast(results.length > 1 ? '已生成 ' + results.length + ' 张图像并载入编辑器' : '图像已生成并载入编辑器');
       refreshStatus(false);
     });
   }
@@ -1834,6 +1952,8 @@
    * ------------------------------------------------------------------ */
   function setPanel(name) {
     if (['image', 'model', 'texture', 'assets'].indexOf(name) < 0) return;
+    /* 内嵌网页独占窗口时，选面板意味着回到编辑器（rail / 快捷键都能触发） */
+    if (RT.embed.on) showEmbed(false);
     S.panel = name;
     E.app.setAttribute('data-panel', name);
     $$('.tps-rail-btn').forEach(function (b) { b.classList.toggle('is-on', b.getAttribute('data-panel') === name); });
@@ -2217,6 +2337,11 @@
     });
 
     window.addEventListener('beforeunload', saveNow);
+
+    /* 窗口缩放时重新计算内嵌页缩放比例，避免改窗口后又出现横向裁切 */
+    window.addEventListener('resize', function () {
+      if (RT.embed.on) scheduleEmbedZoom();
+    });
   }
 
   /* ------------------------------------------------------------------ *

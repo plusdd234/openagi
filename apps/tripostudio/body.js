@@ -160,6 +160,23 @@ window.TPS_BODY = `
               </select>
             </label>
           </div>
+          <div class="tps-row">
+            <label class="tps-field">生图模型
+              <select class="tps-select" data-form="image.model">
+                <option value="">页面默认</option>
+                <option value="nano">Nano Banana 2</option>
+                <option value="gpt">GPT Image 2.5</option>
+              </select>
+            </label>
+            <label class="tps-field">生成数量
+              <select class="tps-select" data-form="image.count">
+                <option value="1">1 张</option>
+                <option value="2">2 张</option>
+                <option value="3">3 张</option>
+                <option value="4">4 张</option>
+              </select>
+            </label>
+          </div>
           <label class="tps-field">超时
             <input class="tps-input" type="number" min="10" max="900" step="10" data-form="image.timeout">
             <span class="tps-unit">秒</span>

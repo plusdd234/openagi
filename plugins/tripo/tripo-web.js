@@ -715,10 +715,25 @@ async function pickGenerateButton(handles) {
     if (!(await el.isVisible().catch(() => false))) continue;
     const box = await el.boundingBox().catch(() => null);
     if (!box) continue;
-    all.push({ el, text, area: box.width * box.height });
+    all.push({ el, text, area: box.width * box.height, rank: genRank(text) });
   }
-  all.sort((a, b) => a.area - b.area);
+  /* 先按语义优先级、再按面积：以前只按面积排序，会优先点到小小的「重新生成」，
+   * 在没有上一轮任务时点了等于没点。 */
+  all.sort((a, b) => (a.rank - b.rank) || (a.area - b.area));
   return all[0] || null;
+}
+
+/* 生成按钮的语义优先级：主按钮 > 泛称生成 > 重新生成 / 生成多视图 */
+function genRank(text) {
+  const t = String(text || '').replace(/\s+/g, '');
+  if (/重新生成/.test(t)) return 9;
+  if (/多视图/.test(t)) return 8;
+  if (/^生成图片$/.test(t)) return 0;
+  if (/^生成$/.test(t)) return 1;
+  if (/^(开始生成|立即生成|生成图像|生成图片立即生成)$/.test(t)) return 2;
+  if (/^generate( image)?$/i.test(t)) return 3;
+  if (/生成/.test(t)) return 5;
+  return 6;
 }
 
 // 记录页面上已有图片的地址与宽度，用于识别“新出现/变大”的结果
@@ -754,8 +769,13 @@ async function captureCanvasFallback(page) {
   return saveBuffer(buf, '.png');
 }
 
-async function waitForNewImage(context, before, timeoutSec) {
+/* 等待并收集新图片。want > 1 时会在第一张出现后再给同批结果一段补齐时间
+ * （生图页通常一次出 1–4 张，逐张渲染），最多返回 want 张。 */
+async function waitForNewImages(context, before, timeoutSec, want) {
   const deadline = Date.now() + timeoutSec * 1000;
+  const need = Math.max(1, Math.trunc(Number(want) || 1));
+  const hits = new Map(); // src -> { page, src }
+  let firstAt = 0;
   while (Date.now() < deadline) {
     for (const p of context.pages()) {
       const imgs = await p.evaluate(() => Array.from(document.images)
@@ -769,11 +789,17 @@ async function waitForNewImage(context, before, timeoutSec) {
         .filter(it => isResultImage(it))
         .filter(it => !before.has(it.src) || it.w > before.get(it.src) + 20)
         .sort((a, b) => b.w - a.w);
-      if (fresh.length) return { page: p, src: fresh[0].src };
+      for (const it of fresh) if (!hits.has(it.src)) hits.set(it.src, { page: p, src: it.src });
+    }
+    if (hits.size >= need) break;
+    if (hits.size) {
+      if (!firstAt) firstAt = Date.now();
+      // 已经拿到一部分但数量不够：等页面把同批结果补齐，最多再等 10 秒
+      if (need > hits.size && Date.now() - firstAt > 10000) break;
     }
     await sleep(1000);
   }
-  return null;
+  return Array.from(hits.values()).slice(0, need);
 }
 
 // ---------- 保存图片 ----------
@@ -804,6 +830,53 @@ function decodeDataUrl(dataUrl) {
   return { buffer: buf, ext: extFromType(ct, '') };
 }
 
+/* 结果图字节：走浏览器自己的网络栈（CDP Network.loadNetworkResource）。
+ *
+ * 真实故障：Tripo 结果图放在 tripo-data.*.tripo3d.com，CDN 不返回 CORS 头，
+ * 页面内 fetch 一定会 "Failed to fetch"；而 Node 直连（undici）在开了代理的机器上
+ * 是 UND_ERR_CONNECT_TIMEOUT → 面板显示 "fetch failed"。CDP 取图用的是浏览器进程
+ * 的网络栈（系统代理、cookie 都生效），也不经过渲染进程的 CORS 检查。
+ *
+ * 内嵌模式用 guest 已有的 CDP 连接（page._cdp）；外部 Edge 模式临时开一个 session。
+ * 拿不到 CDP 或取图失败时返回 null，由调用方走原有兜底。 */
+async function fetchBytesViaCdp(page, url, timeoutMs) {
+  let cdp = page && page._cdp;
+  let owned = false;
+  try {
+    if (!cdp || typeof cdp.send !== 'function') {
+      const ctx = page && typeof page.context === 'function' ? page.context() : null;
+      if (!ctx || typeof ctx.newCDPSession !== 'function') return null;
+      cdp = await ctx.newCDPSession(page);
+      owned = true;
+    }
+    const ft = await cdp.send('Page.getFrameTree', {}, 8000);
+    const frameId = ft && ft.frameTree && ft.frameTree.frame && ft.frameTree.frame.id;
+    if (!frameId) return null;
+    const r = await cdp.send('Network.loadNetworkResource', {
+      frameId,
+      url,
+      options: { includeCredentials: true, disableCache: true },
+    }, Math.max(10000, Number(timeoutMs) || 60000));
+    const res = r && r.resource;
+    if (!res || !res.success || !res.stream) {
+      throw new Error((res && (res.netErrorName || res.netError)) ? String(res.netErrorName || res.netError) : 'CDP 未返回内容');
+    }
+    const chunks = [];
+    for (let i = 0; i < 2000; i++) {
+      const c = await cdp.send('IO.read', { handle: res.stream }, 30000);
+      chunks.push(c.base64Encoded
+        ? Buffer.from(c.data || '', 'base64')
+        : Buffer.from(c.data || '', 'utf8'));
+      if (c.eof) break;
+    }
+    await cdp.send('IO.close', { handle: res.stream }, 8000).catch(() => {});
+    const buf = Buffer.concat(chunks);
+    return buf.length ? buf : null;
+  } finally {
+    if (owned && cdp && typeof cdp.detach === 'function') cdp.detach().catch(() => {});
+  }
+}
+
 async function saveImage(context, page, src) {
   if (src.startsWith('data:')) {
     const d = decodeDataUrl(src);
@@ -824,7 +897,14 @@ async function saveImage(context, page, src) {
     if (!d) throw new Error('blob 转 data URL 失败');
     return saveBuffer(d.buffer, d.ext);
   }
-  // 优先用浏览器上下文下载，避免本机 IPv6/DNS 直连 CDN 超时
+  // ① CDP 网络栈：绕开 CORS，也绕开本机直连 CDN 的 DNS/代理问题
+  try {
+    const buf = await fetchBytesViaCdp(page, src, 60000);
+    if (buf) return saveBuffer(buf, extFromType('', src));
+  } catch (e) {
+    log('CDP 取图失败：' + ((e && e.message) || e));
+  }
+  // ② 页面内 fetch（同源 / 带 CORS 头的图）
   try {
     const dataUrl = await page.evaluate(async s => {
       const r = await fetch(s, { credentials: 'include' });
@@ -842,10 +922,15 @@ async function saveImage(context, page, src) {
   } catch (e) {
     log('浏览器内下载失败，改用助手直连：' + e.message);
   }
-  const resp = await context.request.get(src, { timeout: 30000 });
-  if (!resp.ok()) throw new Error('下载失败 HTTP ' + resp.status());
-  const body = await resp.body();
-  return saveBuffer(body, extFromType(resp.headers()['content-type'], src));
+  // ③ 助手直连（最后兜底）
+  try {
+    const resp = await context.request.get(src, { timeout: 30000 });
+    if (!resp.ok()) throw new Error('HTTP ' + resp.status());
+    const body = await resp.body();
+    return saveBuffer(body, extFromType(resp.headers()['content-type'], src));
+  } catch (e) {
+    throw new Error('结果图下载失败（CDP / 页面内 / 助手直连均失败）：' + ((e && e.message) || e) + '｜' + src.slice(0, 120));
+  }
 }
 
 // ---------- 页面结构打印 ----------
@@ -1045,8 +1130,73 @@ async function clickModeTab(page, kind) {
   return false;
 }
 
+/* 内嵌网页不可见时（Tripo 工坊窗口关闭 / 最小化 → webview 0×0），
+ * 页面脚本与文件输入仍然可用，但所有鼠标点击都落空。提前拦下并给出可操作提示。 */
+async function ensureEmbedVisible(page) {
+  const vp = await page.evaluate(() => ({ w: window.innerWidth || 0, h: window.innerHeight || 0 })).catch(() => null);
+  if (vp && (!vp.w || !vp.h)) {
+    return { ok: false, message: '内嵌网页当前不可见（Tripo 工坊窗口可能已关闭或最小化），请先打开「Tripo 工坊」窗口，再重试' };
+  }
+  return null;
+}
+
+/* 点击「生成」并确认页面真的进入生成状态。
+ * 之前只点一次就去等图片，按钮若是禁用状态（提示词被页面重渲染清空）点下去毫无反应，
+ * 要空等满 300 秒才报错。这里用三个信号判断是否已提交：
+ *   · 网络出现任务创建请求（排除轮询 / 审核 / 取 token）；
+ *   · 页面出现「正在生成 / 排队中」等文案；
+ *   · 生成按钮变成禁用且提示词仍在（提示词被清空导致的禁用不算）。 */
+async function clickAndWatchSubmit(page, btn, promptHead) {
+  let taskHit = false;
+  let lastHitUrl = '';
+  const btnText = String(btn.text || '').trim();
+  const onReq = req => {
+    try {
+      const u = String(req.url() || '');
+      const m = typeof req.method === 'function' ? String(req.method()).toUpperCase() : 'GET';
+      if (m === 'POST' && /\/v2\/studio\//i.test(u) && !/message\/new|progress|audit|temporary_token|storage/i.test(u)) {
+        taskHit = true;
+        lastHitUrl = u;
+      }
+    } catch (e) { /* ignore */ }
+  };
+  if (page.on) page.on('request', onReq);
+  try {
+    await btn.el.click({ timeout: 10000 }).catch(async () => {
+      await btn.el.click({ force: true, timeout: 5000 });
+    });
+    const t0 = Date.now();
+    while (Date.now() - t0 < 16000) {
+      if (taskHit) {
+        log('已提交：检测到任务请求 ' + lastHitUrl.slice(0, 120));
+        return true;
+      }
+      const st = await page.evaluate(text => {
+        const body = document.body ? document.body.innerText : '';
+        const ta = document.querySelector('textarea');
+        const same = Array.from(document.querySelectorAll('button')).filter(b => (b.innerText || '').trim() === text);
+        return {
+          generating: /正在生成|生成中|排队中|Generating|Creating/i.test(body),
+          locked: same.some(b => b.disabled || b.getAttribute('aria-disabled') === 'true'),
+          value: ta ? (ta.value || '') : '',
+        };
+      }, btnText).catch(() => null);
+      if (st && st.generating) { log('已提交：页面出现生成状态'); return true; }
+      if (st && st.locked && st.value.includes(promptHead)) { log('已提交：按钮已锁定且提示词仍在'); return true; }
+      await sleep(600);
+    }
+    return false;
+  } finally {
+    if (page.off) page.off('request', onReq);
+  }
+}
+
 async function runOnce(context, page, prompt, opts = {}) {
   const waitSec = Math.max(10, Math.min(900, Number(opts.timeoutSec) || TIMEOUT_SEC));
+  /* 内嵌网页所在窗口关掉后 webview 尺寸会变成 0：脚本照常跑、能把提示词和参考图写进去，
+   * 但鼠标坐标点不到任何东西，表现为「一直显示生成中、页面毫无变化」。这里直接拦住。 */
+  const hidden = await ensureEmbedVisible(page);
+  if (hidden) { log(hidden.message); return hidden; }
   // 只有显式指定模式时才切 tab；Tripo 当前是统一的「生成图片」面板，自动模式不点任何按钮
   const mode = opts.mode === 'text' || opts.mode === 'image' ? opts.mode : '';
   // 参考图：支持多张（最多 3 张）
@@ -1122,48 +1272,97 @@ async function runOnce(context, page, prompt, opts = {}) {
       : `未找到比例 ${opts.ratio} 的选项（该面板可能不提供比例，或选项文案不同），保持页面默认；按「probe」可查看页面结构`);
   }
 
-  const input = await findPromptInput(page);
+  // ⑤ 生图模型 / 生成数量（可选；页面没有对应控件时沿用默认值）
+  if (opts.version) await selectImageModel(page, opts.version);
+  const wantCount = Math.max(1, Math.min(4, Math.trunc(Number(opts.count) || 1)));
+  /* 数量 1 也必须点：页面会沿用上一次的选择（默认 2 张），只在 >1 时才点会导致
+     「选了 1 张却生成两张」。 */
+  await pickGenerateCount(page, wantCount);
+
+  let input = await findPromptInput(page);
   if (!input) {
     const message = '未找到提示词输入框，请确认已在浏览器里进入生图页面';
     log(message + '。输入 probe 查看页面结构。');
     return { ok: false, message };
   }
-  await input.el.click();
-  await page.keyboard.press('Control+A');
-  if (input.tag === 'textarea') {
-    await input.el.fill(prompt).catch(async () => {
-      await page.keyboard.insertText(prompt);
-    });
-  } else {
-    await page.keyboard.insertText(prompt);
-  }
-  await sleep(300);
-
-  // 回读确认提示词真的写进了当前面板，避免填到别的输入框后生成无关内容
-  const readBack = (await input.el.evaluate(el => (el.value || el.innerText || '').trim()).catch(() => '')) || '';
   const head = prompt.slice(0, Math.min(16, prompt.length));
+  /* 写提示词并回读：确认真的写进了当前面板，避免填到别的输入框后生成无关内容。 */
+  async function writePrompt(target) {
+    await target.el.click().catch(() => {});
+    await page.keyboard.press('Control+A').catch(() => {});
+    if (target.tag === 'textarea') {
+      await target.el.fill(prompt).catch(async () => {
+        await page.keyboard.insertText(prompt);
+      });
+    } else {
+      await page.keyboard.insertText(prompt);
+    }
+    await sleep(350);
+    return (await target.el.evaluate(el => (el.value || el.innerText || '').trim()).catch(() => '')) || '';
+  }
+  let readBack = '';
+  for (let attempt = 0; attempt < 2; attempt++) {
+    if (attempt) {
+      const again = await findPromptInput(page);
+      if (again) input = again;
+    }
+    readBack = await writePrompt(input);
+    if (readBack && readBack.includes(head)) break;
+    log('提示词回读为空或内容不符，重试写入…');
+  }
   if (!readBack || !readBack.includes(head)) {
     const dbg = await probeData(page).catch(() => null);
     const hint = dbg ? '；可见输入框：' + (dbg.inputs.map(i => i.placeholder || i.tag).join(' / ') || '无') : '';
     return { ok: false, message: '提示词没有写入正确的输入框（当前内容：' + (readBack.slice(0, 30) || '空') + '）' + hint };
   }
 
-  const before = await imageSnapshot(context);
-  const btn = await findGenerateButton(page, input.el);
-  if (!btn) {
+  /* 提交闸门（真实故障）：参考图审核回调回来后，页面会重渲染并把提示词清空，
+   * 此时「生成」按钮是禁用状态，点下去毫无反应。旧实现只点一次就去等结果，
+   * 页面没变化时要干等满 300 秒才报「未发现新图片」。
+   * 现在每次点击前后都校验三件事，任一不满足就重新填词再点，最多 3 次：
+   *   ① 提示词还在（不在就重填）；② 按钮可点；③ 点完 15 秒内出现生成信号。 */
+  let before = await imageSnapshot(context);
+  let started = false;
+  for (let attempt = 0; attempt < 3 && !started; attempt++) {
+    let cur = (await input.el.evaluate(el => (el.value || el.innerText || '').trim()).catch(() => '')) || '';
+    if (!cur.includes(head)) {
+      const again = await findPromptInput(page);
+      if (again) input = again;
+      log('提交前提示词被页面清空，重新填入…');
+      cur = await writePrompt(input);
+      if (!cur.includes(head)) { await sleep(1200); continue; }
+    }
+    const btn = await findGenerateButton(page, input.el);
+    if (!btn) {
+      log('未找到「生成」按钮，稍后重试…');
+      await sleep(1200);
+      continue;
+    }
+    let enabled = false;
+    for (let i = 0; i < 20 && !enabled; i++) {
+      enabled = !(await btn.el.evaluate(el => !!el.disabled || el.getAttribute('aria-disabled') === 'true').catch(() => true));
+      if (!enabled) await sleep(400);
+    }
+    if (!enabled) {
+      log(`「${btn.text}」仍处于禁用状态，稍后重试…`);
+      await sleep(1200);
+      continue;
+    }
+    before = await imageSnapshot(context).catch(() => before);
+    log(`已填入提示词（${cur.length} 字），点击按钮「${btn.text}」（第 ${attempt + 1} 次），等待结果…`);
+    started = await clickAndWatchSubmit(page, btn, head);
+    if (!started) log('点击后 15 秒内没有出现生成状态，重新填词再试…');
+  }
+  if (!started) {
     const dbg = await probeData(page).catch(() => null);
-    const hint = dbg ? '；可见按钮：' + (dbg.buttons.join(' / ') || '无') : '';
-    const message = '未找到「生成」按钮' + hint;
+    const hint = dbg ? '；可见按钮：' + (dbg.buttons.join(' / ').slice(0, 160) || '无') : '';
+    const message = '点击「生成」后页面没有进入生成状态（提示词可能被页面重渲染清空）' + hint;
     log(message);
     return { ok: false, message };
   }
-  log(`已填入提示词，点击按钮「${btn.text}」，等待结果…`);
-  await btn.el.click({ timeout: 10000 }).catch(async () => {
-    await btn.el.click({ force: true, timeout: 5000 });
-  });
 
-  const found = await waitForNewImage(context, before, waitSec);
-  if (!found) {
+  const foundList = await waitForNewImages(context, before, waitSec, wantCount);
+  if (!foundList.length) {
     const shot = await captureCanvasFallback(page).catch(() => null);
     if (shot) {
       log(`未发现新图片，已截取画布：${shot}`);
@@ -1173,11 +1372,15 @@ async function runOnce(context, page, prompt, opts = {}) {
     log(message + '。可调大 --timeout，或输入 probe 检查页面。');
     return { ok: false, message };
   }
-  const file = await saveImage(context, found.page, found.src);
-  const size = fs.statSync(file).size;
-  log(`已保存：${file}（${(size / 1024).toFixed(0)} KB）`);
-  if (size < 10 * 1024) log('提示：文件较小，可能不是最终结果，请打开确认。');
-  return { ok: true, file };
+  const files = [];
+  for (const f of foundList) {
+    const file = await saveImage(context, f.page, f.src);
+    files.push(file);
+    log(`已保存：${file}（${(fs.statSync(file).size / 1024).toFixed(0)} KB）`);
+  }
+  if (!files.length) return { ok: false, message: '图片保存失败' };
+  if (fs.statSync(files[0]).size < 10 * 1024) log('提示：文件较小，可能不是最终结果，请打开确认。');
+  return { ok: true, file: files[0], files };
 }
 
 /* ---------- 生成 3D 模型（图片 → 3D） ---------- */
@@ -1253,6 +1456,121 @@ async function pickMeshVersion(page, ver) {
   const hit = await clickTextEl(page, ['^' + String(ver).replace(/\./g, '\\.')], { maxLen: 20 });
   log(hit ? `已选择网格版本：${hit}` : `未找到版本选项 ${ver}，沿用页面当前设置`);
   return hit;
+}
+
+/* ---- 生图页：模型 / 数量 ----
+ * 生图页的模型入口是一张卡片（当前模型名，如「Nano Banana 2」），点开后是模型列表。
+ * 这里用稳定的关键字匹配：nano → Nano Banana，gpt → GPT Image。
+ * 页面不提供模型控件时静默沿用默认值（与比例的处理一致），不影响出图。 */
+const IMAGE_MODEL_PATS = {
+  nano: [/^Nano\s*Banana\s*2\b/i, /Nano\s*Banana/i],
+  gpt: [/GPT[-\s]*Image\s*2\.5/i, /GPT[-\s]*Image/i],
+};
+
+/* 模型卡片与下拉选项都是 Radix 风格组件：卡片只认 pointerdown、选项只认指针事件，
+ * 页面内 el.click() 打不开也选不中，所以统一用坐标点击（EmbedHandle.click 走
+ * Input.dispatchMouseEvent）。选项列表可能向上展开，需先滚进视口再点。 */
+async function selectImageModel(page, ver) {
+  const key = String(ver || '').trim();
+  if (!key) return '';
+  const pats = IMAGE_MODEL_PATS[key];
+  if (!pats) { log(`未知生图模型 ${key}，沿用页面当前设置`); return ''; }
+  const srcs = pats.map(p => p.source);
+  const cleanMarks = () => page.evaluate(() => {
+    document.querySelectorAll('[data-openagi-model-trigger],[data-openagi-model-opt]')
+      .forEach(e => { e.removeAttribute('data-openagi-model-trigger'); e.removeAttribute('data-openagi-model-opt'); });
+  }).catch(() => {});
+  const openCount = () => page.evaluate(() => document.querySelectorAll('[role="option"]').length).catch(() => 0);
+
+  // ① 定位模型卡片（当前模型名）；已经是目标模型就不动
+  const cur = await page.evaluate((list) => {
+    const norm = s => (s || '').replace(/\s+/g, ' ').trim();
+    const KNOWN = /Nano\s*Banana|GPT[-\s]*Image/i;
+    let best = null;
+    for (const el of document.querySelectorAll('button,[role="button"],[role="combobox"]')) {
+      const t = norm(el.innerText) || norm(el.getAttribute('aria-label')) || norm(el.getAttribute('title'));
+      if (!t || t.length > 40 || !KNOWN.test(t)) continue;
+      const r = el.getBoundingClientRect();
+      if (r.width < 60 || r.height < 24 || r.width > 460 || r.height > 140) continue;
+      const area = r.width * r.height;
+      if (!best || area < best.area) best = { el, area, text: t };
+    }
+    if (!best) return '';
+    best.el.setAttribute('data-openagi-model-trigger', '1');
+    return JSON.stringify({ text: best.text, hit: list.some(s => new RegExp(s, 'i').test(best.text)) });
+  }, srcs).catch(() => '');
+  let info = null;
+  try { info = cur ? JSON.parse(cur) : null; } catch (e) { info = null; }
+  if (!info) { await cleanMarks(); log('未找到生图模型入口，沿用页面当前设置'); return ''; }
+  if (info.hit) { await cleanMarks(); log(`生图模型已是：${info.text}`); return info.text; }
+
+  // ② 坐标点击卡片打开下拉；打不开再用页面内 click 兜底
+  const trig = (await page.$$('[data-openagi-model-trigger]'))[0];
+  if (!trig) { await cleanMarks(); log('未找到生图模型入口，沿用页面当前设置'); return ''; }
+  await trig.click().catch(() => {});
+  await sleep(500);
+  if (!(await openCount())) {
+    await trig.evaluate(el => { el.click(); return true; }).catch(() => {});
+    await sleep(700);
+  }
+  if (!(await openCount())) {
+    await cleanMarks();
+    await page.keyboard.press('Escape').catch(() => {});
+    log(`模型下拉没有打开，沿用页面当前设置（目标 ${key}）`);
+    return '';
+  }
+
+  // ③ 在选项里找目标模型，用合成指针事件选中：列表可能向上展开到视口外，
+  //    视口外的选项没法坐标点击，而 Radix 的选项只认 pointerup
+  const pickOption = () => page.evaluate((list) => {
+    const norm = s => (s || '').replace(/\s+/g, ' ').trim();
+    const opts = Array.from(document.querySelectorAll('[role="option"]'));
+    for (const src of list) {
+      const re = new RegExp(src, 'i');
+      const hits = opts.filter(o => re.test(norm(o.innerText)));
+      if (!hits.length) continue;
+      const el = hits[0];
+      const r = el.getBoundingClientRect();
+      const base = {
+        bubbles: true, cancelable: true, composed: true, button: 0, buttons: 1,
+        pointerId: 1, pointerType: 'mouse', isPrimary: true,
+        clientX: r.x + r.width / 2, clientY: r.y + r.height / 2,
+      };
+      el.dispatchEvent(new PointerEvent('pointerover', base));
+      el.dispatchEvent(new PointerEvent('pointerdown', base));
+      el.dispatchEvent(new PointerEvent('pointerup', Object.assign({}, base, { buttons: 0 })));
+      el.dispatchEvent(new MouseEvent('mousedown', base));
+      el.dispatchEvent(new MouseEvent('mouseup', Object.assign({}, base, { buttons: 0 })));
+      el.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, button: 0 }));
+      return norm(el.innerText).slice(0, 40);
+    }
+    return '';
+  }, srcs).catch(() => '');
+  let found = await pickOption();
+  if (!found) {
+    await cleanMarks();
+    await page.keyboard.press('Escape').catch(() => {});
+    log(`下拉里没有模型 ${key}，沿用页面当前设置`);
+    return '';
+  }
+  await cleanMarks();
+  // 等下拉收起（收起后不会再挡住「生成图片」）
+  for (let i = 0; i < 10 && (await openCount()); i++) await sleep(200);
+  if (await openCount()) await page.keyboard.press('Escape').catch(() => {});
+  await sleep(300);
+  // 回读卡片确认真的切换了（选项被禁用 / 需要升级时页面会忽略点击）
+  const nowCard = await page.evaluate(() => {
+    const norm = s => (s || '').replace(/\s+/g, ' ').trim();
+    const el = Array.from(document.querySelectorAll('[role="combobox"],button'))
+      .find(b => /Nano\s*Banana|GPT[-\s]*Image/i.test(norm(b.innerText)) && b.getBoundingClientRect().width > 60);
+    return el ? norm(el.innerText) : '';
+  }).catch(() => '');
+  if (nowCard && !srcs.some(s => new RegExp(s, 'i').test(nowCard))) {
+    log(`已点选 ${found}，但页面仍是 ${nowCard}（可能需要升级或该模型不可用）`);
+    return nowCard;
+  }
+  log(`已选择生图模型：${nowCard || found}`);
+  return nowCard || found;
 }
 
 /* ---- 拓扑面板：四边面 / 三角面 + 面数控制（滑杆 500–25000 + 数值框） ---- */
@@ -1426,6 +1744,74 @@ async function attachMultiView(page, views) {
 
 async function pickGenerateCount(page, n) {
   if (!n) return '';
+  /* ① 页面上的「数量」就是一组 1/2/3/4 的数字按钮（role=group），但「数量」标签
+     往往在组外更上层，按标签就近找会落空。先按「同一父节点下的 1–4 数字组」定位：
+     组里至少 3 个数字、尺寸正常，附近有「数量 / 张数 / count」的优先。 */
+  const groupHit = await page.evaluate((num) => {
+    const norm = s => (s || '').replace(/\s+/g, ' ').trim();
+    const groups = new Map();
+    document.querySelectorAll('button,[role="button"],[role="radio"]').forEach(el => {
+      if (!/^[1-4]$/.test(norm(el.innerText))) return;
+      const r = el.getBoundingClientRect();
+      if (r.width < 18 || r.height < 14) return;
+      const p = el.parentElement;
+      if (!p) return;
+      if (!groups.has(p)) groups.set(p, []);
+      groups.get(p).push(el);
+    });
+    let best = null;
+    groups.forEach((els, p) => {
+      const byNum = {};
+      els.forEach(e => { byNum[norm(e.innerText)] = e; });
+      if (Object.keys(byNum).length < 3 || !byNum[String(num)]) return;
+      let label = false;
+      for (let node = p; node && node.parentElement; node = node.parentElement) {
+        const t = norm(node.innerText);
+        if (t.length > 120) break;
+        if (/数量|张数|图片数|生成数量|count/i.test(t)) { label = true; break; }
+      }
+      if (!best || (label && !best.label)) best = { label: label, el: byNum[String(num)] };
+    });
+    if (!best) return '';
+    best.el.scrollIntoView({ block: 'center' });
+    best.el.click();
+    return norm(best.el.innerText);
+  }, n).catch(() => '');
+  if (groupHit) {
+    await sleep(700);
+    log(`已选择生成数量：${groupHit}`);
+    return groupHit;
+  }
+  /* 数量选项常常就写在「数量 / 张数」标签旁边；先按标签就近点选，
+     避免页面上其它数字（步骤、分页）被误点。找不到再退回按文本匹配。 */
+  const near = await page.evaluate((num) => {
+    const norm = s => (s || '').replace(/\s+/g, ' ').trim();
+    const looksLikeCount = el => {
+      let p = el;
+      for (let i = 0; i < 4 && p; i++, p = p.parentElement) {
+        const t = norm(p.innerText);
+        if (t.length <= 80 && /数量|张数|图片数|生成数量|count/i.test(t)) return true;
+      }
+      return false;
+    };
+    const els = Array.from(document.querySelectorAll(
+      '[role="radio"],[role="option"],[role="button"],button,label,li,[class*="option"],[class*="radio"],[class*="chip"],[class*="select"]'));
+    for (const el of els) {
+      if (norm(el.innerText) !== String(num)) continue;
+      const r = el.getBoundingClientRect();
+      if (r.width < 18 || r.height < 14) continue;
+      if (!looksLikeCount(el)) continue;
+      el.scrollIntoView({ block: 'center' });
+      el.click();
+      return norm(el.innerText);
+    }
+    return '';
+  }, n).catch(() => '');
+  if (near) {
+    await sleep(700);
+    log(`已选择生成数量：${near}`);
+    return near;
+  }
   const hit = await clickTextEl(page, ['^' + n + '$'], { maxLen: 4 });
   log(hit ? `已选择生成数量：${hit}` : `未找到数量选项 ${n}，沿用页面默认`);
   return hit;
@@ -1552,7 +1938,592 @@ async function runModelOnce(context, page, opts = {}) {
   return { ok: true, file, size };
 }
 
-// ---------- 命令行主流程 ----------
+/* ---------- 智能 UV（上传模型 → 自动展开 → 导出带 UV 的 GLB） ----------
+ * 页面：studio.tripo3d.ai/zh/workspace/smart-uv
+ * 限制（页面明示）：单部件模型，三角面 ≤ 8 万 / 四边面 ≤ 4 万；多部件会被拒绝。
+ * 交互要点：
+ *   · 上传后先弹「调整视角」确认框，确认按钮要等模型解析完成才生效，所以反复点；
+ *   · 「展开 UV」按钮在解析完成前是 disabled，点不动；
+ *   · 展开完成后按钮区变成「免费重试 / 保存 / 导出」，导出面板里再点一次「导出」才下载。 */
+const UV_PAGE = 'https://studio.tripo3d.ai/zh/workspace/smart-uv';
+const UV_TASK_RE = /\/workspace\/smart-uv\/[0-9a-f-]{8,}/i;
+
+function modelExtOf(name) {
+  const m = /\.(glb|gltf|obj|stl|fbx)$/i.exec(String(name || ''));
+  return m ? '.' + m[1].toLowerCase() : '.glb';
+}
+
+// 模型来源（dataURL / http / 本地路径）→ 磁盘临时文件
+async function resolveModelFile(src, name) {
+  fs.mkdirSync(TMP_DIR, { recursive: true });
+  let buffer = null;
+  let ext = modelExtOf(name);
+  if (/^data:/i.test(src)) {
+    const d = decodeDataUrl(src);
+    if (!d) throw new Error('模型 data URL 解析失败');
+    buffer = d.buffer;
+  } else if (/^https?:\/\//i.test(src)) {
+    const r = await fetch(src);
+    if (!r.ok) throw new Error('模型下载失败 HTTP ' + r.status);
+    buffer = Buffer.from(await r.arrayBuffer());
+  } else if (fs.existsSync(src)) {
+    buffer = fs.readFileSync(src);
+    ext = modelExtOf(src) || ext;
+  } else {
+    throw new Error('模型来源不支持');
+  }
+  const file = path.join(TMP_DIR, `uv_${Date.now()}_${Math.floor(Math.random() * 1000)}${ext}`);
+  fs.writeFileSync(file, buffer);
+  return file;
+}
+
+// 智能 UV 页的模型上传控件（accept 里带 glb/fbx/obj/stl）
+// 页面上通常有两个：左侧列表里的一个小按钮 + 右上角的上传区。真正生效的是上传区，
+// 实测只用小按钮的那个时 setInputFiles 成功但页面毫无反应，所以按面积取最大的。
+async function findUvInput(page) {
+  const handles = await page.$$('input[type=file]');
+  let best = null;
+  let bestArea = 0;
+  for (const h of handles) {
+    const info = await h.evaluate(el => {
+      const b = el.getBoundingClientRect();
+      return { w: b.width, h: b.height, accept: el.getAttribute('accept') || '' };
+    }).catch(() => null);
+    if (!info || !(info.w > 0 && info.h > 0)) continue;
+    if (!/glb|gltf|fbx|obj|stl|model/i.test(info.accept)) continue;
+    const area = info.w * info.h;
+    if (area > bestArea) { best = h; bestArea = area; }
+  }
+  return best;
+}
+
+async function uvSnapshot(page) {
+  return page.evaluate(() => {
+    const nm = s => (s || '').replace(/\s+/g, ' ').trim();
+    const vis = el => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
+    const btns = Array.from(document.querySelectorAll('button')).filter(vis)
+      .map(b => ({ t: nm(b.innerText), dis: !!b.disabled }));
+    const text = nm(document.body.innerText);
+    const uv = btns.find(b => /展开\s*UV/.test(b.t)) || null;
+    return {
+      url: location.href,
+      text,
+      uv,
+      confirm: btns.some(b => b.t === '确认'),
+      done: btns.some(b => /免费重试|保存/.test(b.t)) || /UV\s*已展开|展开完成/.test(text),
+      unsupported: /暂不支持多部件/.test(text),
+      credit: /积分不足|试用次数已用完|余额不足/.test(text),
+      failed: /展开失败|处理失败/.test(text),
+    };
+  }).catch(() => ({}));
+}
+
+// 页面内按文本点按钮：优先 DOM click（实测智能 UV 的确认 / 展开按钮都能直接触发），
+// 失败再退回坐标点击（内嵌 guest 里坐标点击更接近真实手势，但落点容易偏）
+async function clickUvText(page, re) {
+  const hit = await page.evaluate((src) => {
+    const nm = s => (s || '').replace(/\s+/g, ' ').trim();
+    const r = new RegExp(src);
+    const b = Array.from(document.querySelectorAll('button')).find(x => r.test(nm(x.innerText)) && x.getBoundingClientRect().width > 0);
+    if (!b) return false;
+    b.click();
+    return true;
+  }, re.source).catch(() => false);
+  if (hit) return true;
+  const marked = await page.evaluate((src) => {
+    const nm = s => (s || '').replace(/\s+/g, ' ').trim();
+    const r = new RegExp(src);
+    const b = Array.from(document.querySelectorAll('button')).find(x => r.test(nm(x.innerText)) && x.getBoundingClientRect().width > 0);
+    if (!b) return false;
+    b.setAttribute('data-openagi-uv-hit', '1');
+    return true;
+  }, re.source).catch(() => false);
+  if (!marked) return false;
+  const h = (await page.$$('[data-openagi-uv-hit]'))[0];
+  if (h) await h.click().catch(() => {});
+  await page.evaluate(() => {
+    const el = document.querySelector('[data-openagi-uv-hit]');
+    if (el) el.removeAttribute('data-openagi-uv-hit');
+  }).catch(() => {});
+  return true;
+}
+
+// 导出面板里点主按钮下载（导出 → 面板 → 导出）
+async function exportUvModel(context, page, timeoutSec) {
+  const got = [];
+  const onDl = d => got.push(d);
+  context.on('download', onDl);
+  try {
+    await clickUvText(page, /^导出$/);
+    await sleep(1500);
+    const n = await page.evaluate(() => {
+      const nm = s => (s || '').replace(/\s+/g, ' ').trim();
+      const bs = Array.from(document.querySelectorAll('button')).filter(b => nm(b.innerText) === '导出' && b.getBoundingClientRect().width > 0);
+      if (!bs.length) return 0;
+      const last = bs[bs.length - 1];
+      last.click();
+      return bs.length;
+    }).catch(() => 0);
+    log(n ? `导出面板已打开（${n} 个「导出」按钮，点击最后一个）` : '没有找到导出面板');
+    const t0 = Date.now();
+    while (Date.now() - t0 < Math.max(60, Number(timeoutSec) || 90) * 1000 && !got.length) await sleep(500);
+    return got[0] || null;
+  } finally {
+    context.off('download', onDl);
+  }
+}
+
+async function runUvOnce(context, page, opts = {}) {
+  const waitSec = Math.max(60, Math.min(1800, Number(opts.timeoutSec) || 600));
+  let file = '';
+  try { file = await resolveModelFile(String(opts.file || ''), opts.name); }
+  catch (e) { return { ok: false, message: '模型文件处理失败：' + e.message }; }
+
+  // 每次都回上传页：任务页没有模型上传控件，且旧任务的按钮状态会干扰判断
+  await page.goto(UV_PAGE, { waitUntil: 'domcontentloaded', timeout: 60000 })
+    .catch(e => log('打开智能 UV 页提示：' + e.message));
+  await sleep(2500);
+  const input = await findUvInput(page);
+  if (!input) return { ok: false, message: '智能 UV 页面没有找到模型上传控件，请确认已在 Tripo 工作台登录' };
+  await input.setInputFiles(file, { timeout: 60000 })
+    .catch(e => log('写入模型文件提示：' + e.message));
+  log('模型已上传，等待页面解析（需要确认视角）…');
+
+  // 解析期间确认框的按钮要等模型就绪才生效：反复点，直到进入任务页
+  const importDeadline = Date.now() + Math.min(240000, waitSec * 600);
+  let task = false;
+  let tick = 0;
+  while (Date.now() < importDeadline) {
+    await sleep(1500);
+    tick++;
+    if (UV_TASK_RE.test(page.url() || '')) { task = true; break; }
+    const s = await uvSnapshot(page);
+    if (s.unsupported) return { ok: false, message: 'Tripo 提示：暂不支持多部件模型使用智能 UV（请先合并为单个网格）' };
+    if (s.confirm) {
+      const ok = await clickUvText(page, /^确认$/);
+      if (tick % 4 === 1) log(`已点确认（第 ${tick} 次，${ok ? '命中' : '未命中'}）`);
+    } else if (tick % 8 === 1) {
+      log(`等待智能 UV 解析：确认框未出现（${Math.round((Date.now() - (importDeadline - Math.min(240000, waitSec * 600))) / 1000)}s，文本 ${(s.text || '').length} 字）`);
+    }
+  }
+  if (!task) return { ok: false, message: '模型没有成功导入智能 UV（可能面数超限或页面仍在解析，请稍后再试）' };
+  log('模型已导入智能 UV 工作台');
+
+  let started = false;
+  const workDeadline = Date.now() + waitSec * 1000;
+  while (Date.now() < workDeadline) {
+    const s = await uvSnapshot(page);
+    if (s.unsupported) return { ok: false, message: 'Tripo 提示：暂不支持多部件模型使用智能 UV（请先合并为单个网格）' };
+    if (!started) {
+      if (s.credit) return { ok: false, message: 'Tripo 积分或试用次数不足，无法展开 UV' };
+      if (s.uv && !s.uv.dis) {
+        const ok = await clickUvText(page, /展开\s*UV/);
+        if (ok) { started = true; log('已开始展开 UV，等待完成…'); }
+      }
+    } else if (s.done) {
+      log('UV 展开完成，开始导出…');
+      break;
+    } else if (s.failed) {
+      return { ok: false, message: 'Tripo UV 展开失败，请稍后重试' };
+    }
+    await sleep(3000);
+  }
+  if (!started) return { ok: false, message: '没有找到可用的「展开 UV」按钮（模型可能仍在解析）' };
+
+  const dl = await exportUvModel(context, page, 120);
+  if (!dl) return { ok: false, message: '等待导出超时，没有拿到带 UV 的模型文件' };
+  const out = await saveModelDownload(dl);
+  const size = fs.statSync(out).size;
+  log(`已保存带 UV 的模型：${out}（${(size / 1024).toFixed(0)} KB）`);
+  return { ok: true, file: out, size };
+}
+
+/* ---------- 纹理生成（上传模型 + 参考图 → 贴图） ----------
+ * 页面：studio.tripo3d.ai/zh/workspace/texture（中文站；.com 是另一套「图片风格迁移」页）
+ * 流程：上传模型 → 确认视角（默认「使用原始 UV」是开的，贴图才能对回原模型 UV）
+ *   → 上传参考图 → 点「生成纹理」（会消耗积分）→ 等待完成
+ *   → 导出 GLB（2K，贴图内嵌）→ 从 GLB 里取出贴图图块，落盘成 png/jpg。
+ * 注意：生成按钮对 DOM click 不敏感，要补一串指针事件才会真正触发。 */
+const TEX_PAGE = 'https://studio.tripo3d.ai/zh/workspace/texture';
+const TEX_TASK_RE = /\/workspace\/texture\/[0-9a-f-]{8,}/i;
+
+/* 纹理页的参考图槽位。
+ * 新版是「前 / 左侧 / 右侧 / 后」四个独立槽（各带一个 image input），老版只有一个大槽。
+ * 识别顺序：先按槽位附近的文字标签，认不出来就按面积 + x 坐标（最大的是「前」，
+ * 其余从左到右依次是 左侧 / 右侧 / 后）。返回 [{ label, el }]，按视图顺序排好。 */
+async function findTexRefSlots(page) {
+  const labels = await page.evaluate(() => {
+    const VIEWS = ['前', '左侧', '右侧', '后'];
+    const vis = el => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
+    const ins = Array.from(document.querySelectorAll('input[type=file]'))
+      .filter(i => vis(i) && /image\//i.test(i.getAttribute('accept') || ''));
+    if (!ins.length) return [];
+    const items = ins.map((el, idx) => {
+      const b = el.getBoundingClientRect();
+      let label = '';
+      let box = el.parentElement;
+      for (let k = 0; k < 2 && box && !label; k++, box = box.parentElement) {
+        const txt = String(box.innerText || '');
+        const hits = VIEWS.filter(v => txt.indexOf(v) >= 0);
+        if (hits.length === 1) label = hits[0];
+      }
+      return { idx, label, area: Math.round(b.width * b.height), x: b.x };
+    });
+    const known = Object.create(null);
+    items.forEach(o => { if (o.label) known[o.label] = true; });
+    const rest = items.filter(o => !o.label);
+    if (!items.some(o => o.label) && rest.length) {
+      // 完全没标签：面积最大的当「前」，其余按 x 排
+      rest.sort((a, b) => b.area - a.area);
+      rest[0].label = '前';
+      known['前'] = true;
+      const row = rest.slice(1).sort((a, b) => a.x - b.x);
+      const order = VIEWS.filter(v => !known[v]);
+      row.forEach((o, i) => { if (order[i]) o.label = order[i]; });
+    } else if (rest.length) {
+      const order = VIEWS.filter(v => !known[v]);
+      rest.sort((a, b) => b.area - a.area);
+      rest.forEach((o, i) => { if (order[i]) o.label = order[i]; });
+    }
+    const ordered = items.filter(o => o.label)
+      .sort((a, b) => VIEWS.indexOf(a.label) - VIEWS.indexOf(b.label));
+    ordered.forEach((o, i) => ins[o.idx].setAttribute('data-opg-ref', String(i)));
+    return ordered.map(o => o.label);
+  }).catch(() => []);
+  const out = [];
+  for (let i = 0; i < labels.length; i++) {
+    const el = await page.$('[data-opg-ref="' + i + '"]');
+    if (el) out.push({ label: labels[i], el });
+  }
+  return out;
+}
+
+async function texSnapshot(page) {
+  return page.evaluate(() => {
+    const nm = s => (s || '').replace(/\s+/g, ' ').trim();
+    const vis = el => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
+    const btns = Array.from(document.querySelectorAll('button')).filter(vis)
+      .map(b => ({ t: nm(b.innerText), dis: !!b.disabled }));
+    const text = nm(document.body.innerText);
+    return {
+      url: location.href,
+      text,
+      gen: btns.find(b => /^生成纹理/.test(b.t)) || null,
+      confirm: btns.some(b => b.t === '确认'),
+      generating: /正在生成纹理|排队中/.test(text),
+      unsupported: /暂不支持多部件/.test(text),
+      credit: /积分不足|试用次数已用完|余额不足/.test(text),
+      failed: /生成失败|处理失败/.test(text),
+      exported: btns.some(b => /^导出$/.test(b.t)),
+    };
+  }).catch(() => ({}));
+}
+
+// 生成按钮只认真实指针序列：只发 click() 时页面不响应
+async function clickTexText(page, re) {
+  return page.evaluate((src) => {
+    const nm = s => (s || '').replace(/\s+/g, ' ').trim();
+    const r = new RegExp(src);
+    const b = Array.from(document.querySelectorAll('button')).find(x => r.test(nm(x.innerText)) && x.getBoundingClientRect().width > 0);
+    if (!b) return false;
+    const opts = { bubbles: true, cancelable: true, view: window };
+    ['pointerdown', 'mousedown', 'pointerup', 'mouseup'].forEach(t => {
+      const Ctor = /^pointer/.test(t) ? PointerEvent : MouseEvent;
+      b.dispatchEvent(new Ctor(t, Object.assign({ pointerType: 'mouse', button: 0, buttons: t.indexOf('down') >= 0 ? 1 : 0 }, opts)));
+    });
+    b.click();
+    return true;
+  }, re.source).catch(() => false);
+}
+
+function sniffImageExt(buf) {
+  if (!buf || buf.length < 12) return '';
+  if (buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4E && buf[3] === 0x47) return 'png';
+  if (buf[0] === 0xFF && buf[1] === 0xD8) return 'jpg';
+  if (buf.toString('ascii', 0, 4) === 'RIFF' && buf.toString('ascii', 8, 12) === 'WEBP') return 'webp';
+  return '';
+}
+
+// 从 GLB 里取贴图图块：优先 bufferView 内嵌，其次 data URI；多张时取字节数最大的（通常是基础色）
+function extractGlbTexture(buf) {
+  if (!Buffer.isBuffer(buf) || buf.length < 20) throw new Error('导出文件为空');
+  if (buf.readUInt32LE(0) !== 0x46546C67) throw new Error('导出的文件不是 GLB');
+  const total = Math.min(buf.length, buf.readUInt32LE(8));
+  let off = 12;
+  let json = null;
+  let bin = null;
+  while (off + 8 <= total) {
+    const len = buf.readUInt32LE(off);
+    const type = buf.readUInt32LE(off + 4);
+    const body = buf.subarray(off + 8, off + 8 + len);
+    if (type === 0x4E4F534A) json = JSON.parse(body.toString('utf8'));
+    else if (type === 0x004E4942 && !bin) bin = body;
+    off += 8 + len;
+  }
+  if (!json) throw new Error('GLB 缺少 JSON 块');
+  const images = Array.isArray(json.images) ? json.images : [];
+  const views = Array.isArray(json.bufferViews) ? json.bufferViews : [];
+  let best = null;
+  for (const img of images) {
+    let bytes = null;
+    let mime = String(img.mimeType || '');
+    if (img.bufferView != null && views[img.bufferView] && bin) {
+      const bv = views[img.bufferView];
+      const start = bv.byteOffset || 0;
+      bytes = bin.subarray(start, start + bv.byteLength);
+    } else if (typeof img.uri === 'string' && /^data:/i.test(img.uri)) {
+      const d = decodeDataUrl(img.uri);
+      if (d) { bytes = d.buffer; mime = mime || 'image/' + d.ext.replace('.', ''); }
+    }
+    if (!bytes || !bytes.length) continue;
+    const ext = /png/i.test(mime) ? 'png'
+      : (/jpe?g/i.test(mime) ? 'jpg' : (/webp/i.test(mime) ? 'webp' : sniffImageExt(bytes)));
+    if (!ext) continue;
+    if (!best || bytes.length > best.buffer.length) best = { buffer: bytes, ext };
+  }
+  return best;
+}
+
+/* GLB 里是否带 UV：只读 JSON 块里的 TEXCOORD_n，不解析几何。
+ * true=有，false=确定没有，null=解析不了（不据此拦截）。 */
+function glbHasUv(buf) {
+  try {
+    if (!buf || buf.length < 20 || buf.toString('ascii', 0, 4) !== 'glTF') return null;
+    const jsonLen = buf.readUInt32LE(12);
+    const json = JSON.parse(buf.toString('utf8', 20, 20 + jsonLen).replace(/\u0000+$/, ''));
+    for (const m of (json.meshes || [])) {
+      for (const p of (m.primitives || [])) {
+        const attrs = (p && p.attributes) || {};
+        if (Object.keys(attrs).some(k => /^TEXCOORD_\d+$/.test(k))) return true;
+      }
+    }
+    return false;
+  } catch (e) {
+    return null;
+  }
+}
+
+/* 纹理任务页上如果存在「保留 UV / 保持原 UV」这类模式开关，明确点它。
+ * 找不到（当前页面版本可能没有）返回 false，由调用方按默认保留处理。 */
+async function clickKeepUvOption(page) {
+  try {
+    return await page.evaluate(() => {
+      const nm = s => (s || '').replace(/\s+/g, ' ').trim();
+      const vis = el => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
+      const KEEP = /^(保留|保持|使用)(原始?|模型)?\s*UV$/i;
+      const el = Array.from(document.querySelectorAll('[role=radio],[role=tab],[role=switch],button,label,li,div'))
+        .filter(vis)
+        .find(x => x.children.length <= 2 && KEEP.test(nm(x.innerText)));
+      if (!el) return false;
+      const on = el.getAttribute('aria-checked') === 'true' || el.getAttribute('aria-selected') === 'true' ||
+        /(^|\s)(active|on|checked|selected)(\s|$)/.test(String(el.className || ''));
+      if (!on) el.click();
+      return true;
+    });
+  } catch (e) {
+    return false;
+  }
+}
+
+async function runTexOnce(context, page, opts = {}) {
+  const waitSec = Math.max(120, Math.min(1800, Number(opts.timeoutSec) || 900));
+  const hidden = await ensureEmbedVisible(page);
+  if (hidden) { log(hidden.message); return hidden; }
+  let modelFile = '';
+  try { modelFile = await resolveModelFile(String(opts.file || ''), opts.name); }
+  catch (e) { return { ok: false, message: '模型文件处理失败：' + e.message }; }
+  /* 参考图：支持多视图（最多 4 张，图1 为正面）。老调用只传 image 时按单张处理。 */
+  const refSrcs = (Array.isArray(opts.images) && opts.images.length ? opts.images : [opts.image])
+    .map(s => String(s || '')).filter(Boolean).slice(0, 4);
+  if (!refSrcs.length) return { ok: false, message: '缺少参考图（Tripo 纹理生成需要参考图）' };
+  const refFiles = [];
+  for (const src of refSrcs) {
+    try { refFiles.push(await resolveImageFile(src)); }
+    catch (e) { return { ok: false, message: '参考图处理失败：' + e.message }; }
+  }
+  /* 保留原 UV：纹理是按模型自带 UV 贴回去的。没有 UV 的 GLB 交给 Tripo 会被重新展开，
+   * 贴图尺寸/朝向就和原模型对不上，所以提前拦下来（STL/OBJ 等解析不了的不拦）。 */
+  if (opts.keepUv !== false && /\.glb$/i.test(modelFile)) {
+    let hasUv = null;
+    try { hasUv = glbHasUv(fs.readFileSync(modelFile)); } catch (e) { hasUv = null; }
+    if (hasUv === false) {
+      return { ok: false, message: '模型没有 UV，无法保留原 UV 生成纹理：先在 UV 编辑器展开，或取消「保留原 UV」再生成' };
+    }
+  }
+
+  await page.goto(TEX_PAGE, { waitUntil: 'domcontentloaded', timeout: 60000 })
+    .catch(e => log('打开纹理生成页提示：' + e.message));
+  await sleep(2500);
+  const input = await findUvInput(page);
+  if (!input) return { ok: false, message: '纹理生成页没有找到模型上传控件，请确认已在 Tripo 工作台登录' };
+  await input.setInputFiles(modelFile, { timeout: 60000 })
+    .catch(e => log('写入模型文件提示：' + e.message));
+  log('模型已上传，等待页面解析（需要确认视角）…');
+
+  const importDeadline = Date.now() + Math.min(240000, waitSec * 600);
+  let task = false;
+  let tick = 0;
+  while (Date.now() < importDeadline) {
+    await sleep(1500);
+    tick++;
+    if (TEX_TASK_RE.test(page.url() || '')) { task = true; break; }
+    const s = await texSnapshot(page);
+    if (s.unsupported) return { ok: false, message: 'Tripo 提示：暂不支持多部件模型生成纹理（请先合并为单个网格）' };
+    if (s.confirm) {
+      const ok = await clickUvText(page, /^确认$/);
+      if (tick % 4 === 1) log(`已点确认（第 ${tick} 次，${ok ? '命中' : '未命中'}）`);
+    }
+  }
+  if (!task) return { ok: false, message: '模型没有成功导入纹理生成（可能面数超限或页面仍在解析）' };
+  log('模型已导入纹理生成任务页');
+
+  /* 「保留原 UV」：Tripo 默认沿用模型自带 UV；页面上若另有 UV 模式开关，明确选「保留」。
+   * 找不到开关就按默认（保留）走，不阻断。 */
+  if (opts.keepUv !== false) {
+    const kept = await clickKeepUvOption(page);
+    log(kept
+      ? '已选择「保留原 UV」'
+      : '页面没有 UV 模式开关，按原 UV 生成（Tripo 默认保留模型 UV）');
+  }
+
+  await sleep(2000);
+  /* 多视图：新版纹理页有「前 / 左侧 / 右侧 / 后」四个独立槽，按顺序各写一张；
+   * 老版只有一个槽时退回单张（图1）。 */
+  const slots = await findTexRefSlots(page);
+  if (!slots.length) return { ok: false, message: '纹理生成页没有找到参考图上传控件' };
+  const useFiles = refFiles.slice(0, slots.length);
+  if (refFiles.length > slots.length) {
+    log(`页面上只有 ${slots.length} 个参考图槽，多余 ${refFiles.length - slots.length} 张已忽略`);
+  }
+  for (let i = 0; i < useFiles.length; i++) {
+    const slot = slots[i];
+    await slot.el.setInputFiles(useFiles[i], { timeout: 60000 })
+      .catch(e => log(`写入「${slot.label}」参考图提示：` + e.message));
+    log(`参考图已上传：${slot.label}`);
+    await sleep(700);
+  }
+  log(`参考图已上传（${useFiles.length} 张，${slots.map(s => s.label).join(' / ')}）`);
+  /* 页面上传/转码需要时间：缩略图就绪后再点生成，探测不到也继续（不阻断）。 */
+  await waitRefsReady(page, useFiles.length, { timeoutMs: 45000 }).catch(() => null);
+  await sleep(1500);
+
+  const res = String(opts.resolution || '2k').toLowerCase();
+  if (res === '4k') {
+    await clickTexText(page, /^4K$/).catch(() => {});
+    await sleep(800);
+  }
+  // 参考图要等页面消化完，「生成纹理」才从 disabled 变可点
+  let genReady = false;
+  for (let i = 0; i < 30; i++) {
+    const s = await texSnapshot(page);
+    if (s.gen && !s.gen.dis) { genReady = true; break; }
+    await sleep(1000);
+  }
+  if (!genReady) return { ok: false, message: '「生成纹理」一直不可用（参考图可能没有上传成功）' };
+
+  let submitted = false;
+  for (let attempt = 0; attempt < 3 && !submitted; attempt++) {
+    const clicked = await clickTexText(page, /^生成纹理/);
+    if (!clicked) continue;
+    for (let i = 0; i < 8; i++) {
+      await sleep(1500);
+      const s = await texSnapshot(page);
+      if (s.credit) return { ok: false, message: 'Tripo 积分或试用次数不足，无法生成纹理' };
+      if (s.generating) { submitted = true; break; }
+    }
+    if (!submitted) log(`生成按钮点了没反应，重试第 ${attempt + 2} 次…`);
+  }
+  if (!submitted) return { ok: false, message: '点击「生成纹理」后页面没有进入生成状态' };
+  log('已提交生成纹理，等待完成…');
+
+  /* 生成结果的贴图就在任务目录的 tripo_texture_<operator>_meshopt.glb 里，
+   * 页面加载结果时会带着签名 URL 请求它，直接抓这个 URL 比走「导出」面板稳。 */
+  const texUrls = [];
+  const onReq = r => {
+    const u = r.url();
+    if (/tripo_texture_|texture_[0-9a-f-]+\.(png|jpe?g|webp)/i.test(u)) texUrls.push(u);
+  };
+  page.on('request', onReq);
+  /* 抓结果：Tripo 的 GLB 放在 tripo-data CDN 上，Node 直连常被代理拦（UND_ERR_CONNECT_TIMEOUT）。
+   * 先走浏览器网络栈（CDP），再退回 Node / 请求上下文。 */
+  const grabTex = async () => {
+    const url = texUrls.filter(u => /tripo_texture_/i.test(u)).pop();
+    if (!url) return null;
+    let buf = null;
+    try { buf = await fetchBytesViaCdp(page, url, 60000); } catch (e) { log('CDP 抓结果失败：' + e.message); }
+    if (!buf) {
+      try {
+        const resp = await context.request.get(url, { timeout: 30000 });
+        if (resp.ok()) buf = Buffer.from(await resp.body());
+      } catch (e) { log('直连抓结果失败：' + ((e && e.message) || e)); }
+    }
+    if (!buf) return null;
+    const img = extractGlbTexture(buf);
+    if (img) return { tex: img, model: buf };
+    const ext = sniffImageExt(buf);
+    return ext ? { tex: { buffer: buf, ext }, model: null } : null;
+  };
+
+  let started = false;
+  let done = false;
+  const workDeadline = Date.now() + waitSec * 1000;
+  while (Date.now() < workDeadline) {
+    const s = await texSnapshot(page);
+    if (s.credit) return { ok: false, message: 'Tripo 积分或试用次数不足，无法生成纹理' };
+    if (s.failed) return { ok: false, message: 'Tripo 纹理生成失败，请稍后重试' };
+    if (s.generating) started = true;
+    else if (started) { done = true; log('纹理生成完成，开始导出…'); break; }
+    await sleep(3000);
+  }
+  if (!started) return { ok: false, message: '生成纹理似乎没有开始（页面没有出现生成进度）' };
+  if (!done) return { ok: false, message: '等待纹理生成超时（可能仍在排队或服务繁忙）' };
+
+  let grabbed = await grabTex();
+  if (!grabbed) {
+    log('还没抓到结果贴图，重新加载任务页再试…');
+    await page.goto(page.url(), { waitUntil: 'domcontentloaded', timeout: 60000 }).catch(() => {});
+    for (let i = 0; i < 12 && !grabbed; i++) {
+      await sleep(2500);
+      grabbed = await grabTex();
+    }
+  }
+  if (page.off) { try { page.off('request', onReq); } catch (e) {} }
+
+  let glbBuffer = grabbed && grabbed.model;
+  if (!grabbed) {
+    // 兜底：走页面「导出」面板拿带贴图的 GLB，再从 GLB 里取图
+    const dl = await exportUvModel(context, page, 180);
+    if (!dl) return { ok: false, message: '没有抓到结果贴图，导出也超时了' };
+    const glbFile = await saveModelDownload(dl);
+    try {
+      glbBuffer = fs.readFileSync(glbFile);
+      const img = extractGlbTexture(glbBuffer);
+      grabbed = img ? { tex: img, model: glbBuffer } : null;
+    } catch (e) { grabbed = null; }
+    try { fs.unlinkSync(glbFile); } catch (e) {}
+  }
+  const tex = grabbed && grabbed.tex;
+  if (!tex) return { ok: false, message: '结果里没有找到贴图图块（模型可能没有生成贴图）' };
+
+  fs.mkdirSync(OUT_DIR, { recursive: true });
+  const stamp = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14);
+  const out = path.join(OUT_DIR, 'texture_' + stamp + '.' + tex.ext);
+  fs.writeFileSync(out, tex.buffer);
+  const size = fs.statSync(out).size;
+  log(`已取出贴图：${out}（${(size / 1024).toFixed(0)} KB，${tex.ext.toUpperCase()}）`);
+  /* 带贴图的 GLB 也留一份：调用方需要时可以「拉回模型」而不是只贴图。 */
+  let modelOut = '', modelSize = 0;
+  if (glbBuffer && glbBuffer.length) {
+    modelOut = path.join(OUT_DIR, 'textured_' + stamp + '.glb');
+    fs.writeFileSync(modelOut, glbBuffer);
+    modelSize = fs.statSync(modelOut).size;
+    log(`已保留带贴图模型：${modelOut}（${(modelSize / 1024).toFixed(0)} KB）`);
+  }
+  return { ok: true, file: out, size, ext: tex.ext, model: modelOut, modelSize };
+}
+
+// 命令行主流程
+
 async function mainCli() {
   let context, page;
   try {
@@ -1849,6 +2820,8 @@ async function startServer() {
         const images = rawImages.map(s => String(s || '')).filter(Boolean).slice(0, 3);
         const ratio = String(body.ratio || '');
         const mode = String(body.mode || '');
+        const version = String(body.version || '');
+        const count = Math.max(1, Math.min(4, Math.trunc(Number(body.count) || 1)));
         const timeoutSec = Math.max(10, Math.min(900, Number(body.timeoutSec) || TIMEOUT_SEC));
         if (!prompt) { sendJson(res, 400, { ok: false, message: '缺少提示词' }); return; }
         if (srvBusy) { sendJson(res, 429, { ok: false, message: '上一张仍在生成，请稍候' }); return; }
@@ -1865,14 +2838,19 @@ async function startServer() {
         }
         srvBusy = true;
         try {
-          const r = await runOnce(context, page, prompt, { images, ratio, mode, timeoutSec });
+          const r = await runOnce(context, page, prompt, { images, ratio, mode, version, count, timeoutSec });
           if (!r.file) { sendJson(res, 500, { ok: false, message: r.message || '生成失败' }); return; }
+          const files = (Array.isArray(r.files) && r.files.length ? r.files : [r.file]).map(file => ({
+            file: path.basename(file),
+            url: `http://127.0.0.1:${PORT}/out/${encodeURIComponent(path.basename(file))}`,
+          }));
           sendJson(res, 200, {
             ok: !!r.ok,
             canvas: !!r.canvas,
             message: r.message || '',
-            file: r.file,
-            url: `http://127.0.0.1:${PORT}/out/${encodeURIComponent(path.basename(r.file))}`,
+            file: files[0].file,
+            url: files[0].url,
+            files,
           });
         } finally {
           srvBusy = false;
@@ -1923,6 +2901,72 @@ async function startServer() {
         return;
       }
 
+      if (u.pathname === '/uv' && req.method === 'POST') {
+        const body = await readJson(req, 200 * 1024 * 1024);
+        const src = String(body.file || '');
+        const name = String(body.name || 'model.glb');
+        const timeoutSec = Math.max(60, Math.min(1800, Number(body.timeoutSec) || 600));
+        if (!src) { sendJson(res, 400, { ok: false, message: '缺少模型文件' }); return; }
+        if (srvBusy) { sendJson(res, 429, { ok: false, message: '上一项任务仍在进行，请稍候' }); return; }
+        if (!srvCtx && !EMBED_CDP) {
+          sendJson(res, 409, { ok: false, message: '请先在设置里点「打开登录页」，登录并进入 Tripo 工作台' });
+          return;
+        }
+        const { context, page } = await ensureBrowser();
+        srvBusy = true;
+        try {
+          const r = await runUvOnce(context, page, { file: src, name, timeoutSec });
+          if (!r.file) { sendJson(res, 500, { ok: false, message: r.message || '智能 UV 失败' }); return; }
+          sendJson(res, 200, {
+            ok: true,
+            file: path.basename(r.file),
+            size: r.size || 0,
+            url: `http://127.0.0.1:${PORT}/out/${encodeURIComponent(path.basename(r.file))}`,
+          });
+        } finally {
+          srvBusy = false;
+        }
+        return;
+      }
+
+      if (u.pathname === '/tex' && req.method === 'POST') {
+        const body = await readJson(req, 200 * 1024 * 1024);
+        const src = String(body.file || '');
+        const image = String(body.image || '');
+        const images = (Array.isArray(body.images) ? body.images : [])
+          .map(s => String(s || '')).filter(Boolean);
+        const name = String(body.name || 'model.glb');
+        const timeoutSec = Math.max(120, Math.min(1800, Number(body.timeoutSec) || 900));
+        const resolution = String(body.resolution || '2k');
+        const keepUv = body.keepUv !== false;
+        if (!src) { sendJson(res, 400, { ok: false, message: '缺少模型文件' }); return; }
+        if (!image && !images.length) { sendJson(res, 400, { ok: false, message: '缺少参考图' }); return; }
+        if (srvBusy) { sendJson(res, 429, { ok: false, message: '上一项任务仍在进行，请稍候' }); return; }
+        if (!srvCtx && !EMBED_CDP) {
+          sendJson(res, 409, { ok: false, message: '请先在设置里点「打开登录页」，登录并进入 Tripo 工作台' });
+          return;
+        }
+        const { context, page } = await ensureBrowser();
+        srvBusy = true;
+        try {
+          const r = await runTexOnce(context, page, { file: src, image, images, name, timeoutSec, resolution, keepUv });
+          if (!r.file) { sendJson(res, 500, { ok: false, message: r.message || '纹理生成失败' }); return; }
+          sendJson(res, 200, {
+            ok: true,
+            file: path.basename(r.file),
+            size: r.size || 0,
+            ext: r.ext || 'png',
+            url: `http://127.0.0.1:${PORT}/out/${encodeURIComponent(path.basename(r.file))}`,
+            model: r.model ? path.basename(r.model) : '',
+            modelUrl: r.model ? `http://127.0.0.1:${PORT}/out/${encodeURIComponent(path.basename(r.model))}` : '',
+            modelSize: r.modelSize || 0,
+          });
+        } finally {
+          srvBusy = false;
+        }
+        return;
+      }
+
       if (u.pathname.startsWith('/out/')) { serveOut(res, u.pathname.slice(5)); return; }
       sendJson(res, 404, { ok: false, message: '接口不存在' });
     } catch (e) {
@@ -1944,8 +2988,13 @@ module.exports = {
   clickTextEl, selectRatio, ratioTokens, normRatio, findPromptInput, findGenerateButton,
   openTopologyPanel, pickTopologyType, setFaceCount, closeTopologyPanel,
   countImageInputs, setMultiViewMode, attachMultiView, pickGenerateCount,
+  selectImageModel,
   clearReferences,
   refsSnapshot, waitRefsReady, waitThumbGrow, runOnce, runModelOnce,
+  clickAndWatchSubmit,
+  runUvOnce, resolveModelFile,
+  runTexOnce, extractGlbTexture, findTexRefSlots,
+  saveImage, fetchBytesViaCdp,
 };
 
 if (require.main === module) {

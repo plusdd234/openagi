@@ -284,8 +284,10 @@ class Cdp {
  * ------------------------------------------------------------------ */
 function bootstrapSource() {
   return '(' + function () {
-    if (window.__tripoEmbedShim) return;
-    const S = window.__tripoEmbedShim = {
+    /* 同一个页面可能被多个客户端（桌面端助手 / 临时助手）先后注入：
+     * 已有 shim 时复用它的句柄表，但把方法重新定义一遍，保证新增能力（如 ensureInView）
+     * 对已经在跑的页面也生效。 */
+    const S = window.__tripoEmbedShim = window.__tripoEmbedShim || {
       next: 1,
       els: new Map(),
       ids: new Map(),
@@ -378,6 +380,36 @@ function bootstrapSource() {
         return true;
       } catch (e) { return false; }
     };
+    /* 点击前把元素完整挪进视口。该站点的滚动容器常出现 clientHeight=0，
+     * scrollIntoView / scrollIntoViewIfNeeded 都不生效（元素只露一条边时也算「可见」），
+     * 于是鼠标坐标落在视口边缘，点不到按钮。这里直接改最近滚动容器的 scrollTop，
+     * 并逐个候选位置量 rect，直到元素四边都在视口内。 */
+    S.ensureInView = function (id) {
+      const el = S.el(id);
+      if (!el) return false;
+      const vw = window.innerWidth || 0, vh = window.innerHeight || 0;
+      const inView = function () {
+        const r = el.getBoundingClientRect();
+        return r.width > 0 && r.height > 0 &&
+          r.top >= 0 && r.bottom <= vh && r.left >= 0 && r.right <= vw;
+      };
+      if (inView()) return true;
+      let sc = null;
+      for (let p = el.parentElement; p; p = p.parentElement) {
+        const cs = getComputedStyle(p);
+        if (/(auto|scroll)/.test(cs.overflowY) && p.scrollHeight > p.clientHeight) { sc = p; break; }
+      }
+      if (!sc) return false;
+      const orig = sc.scrollTop;
+      const r0 = el.getBoundingClientRect();
+      const cands = [orig + r0.top - 8, orig, 0, Math.max(0, sc.scrollHeight - sc.clientHeight)];
+      for (let i = 0; i < cands.length; i++) {
+        sc.scrollTop = Math.max(0, cands[i]);
+        if (inView()) return true;
+      }
+      sc.scrollTop = orig;
+      return false;
+    };
 
     /* blob: 下载钩子。真实 HTTP 下载由主进程 will-download 落盘；
        blob: 链接在 Electron 里既不触发 will-download 也不触发 Page.downloadWillBegin，
@@ -388,17 +420,21 @@ function bootstrapSource() {
       S.downloads.push({ name: String(name || 'download'), href: href, at: Date.now() });
       if (S.downloads.length > 8) S.downloads.shift();
     };
-    const origClick = HTMLAnchorElement.prototype.click;
-    HTMLAnchorElement.prototype.click = function () {
-      try { if (this.download) noteDownload(this.download, this.href); } catch (e) { /* ignore */ }
-      return origClick.apply(this, arguments);
-    };
-    document.addEventListener('click', function (ev) {
-      try {
-        const a = ev.target && ev.target.closest ? ev.target.closest('a[download]') : null;
-        if (a) noteDownload(a.download, a.href);
-      } catch (e) { /* ignore */ }
-    }, true);
+    /* 钩子只挂一次：重复注入会一层层包住 HTMLAnchorElement.prototype.click */
+    if (!S.hooked) {
+      S.hooked = true;
+      const origClick = HTMLAnchorElement.prototype.click;
+      HTMLAnchorElement.prototype.click = function () {
+        try { if (this.download) noteDownload(this.download, this.href); } catch (e) { /* ignore */ }
+        return origClick.apply(this, arguments);
+      };
+      document.addEventListener('click', function (ev) {
+        try {
+          const a = ev.target && ev.target.closest ? ev.target.closest('a[download]') : null;
+          if (a) noteDownload(a.download, a.href);
+        } catch (e) { /* ignore */ }
+      }, true);
+    }
   }.toString() + ')()';
 }
 
@@ -486,6 +522,11 @@ class EmbedHandle {
     const visible = await this.isVisible().catch(() => false);
     if (!visible && !opts.force) throw new Error('元素不可见');
     await this._eval('window.__tripoEmbedShim.scroll(' + this._id + '); return true;').catch(() => {});
+    /* 真实故障：面板内部滚动后按钮可能只露出顶部一条（rect.top < 0），
+     * scrollIntoViewIfNeeded 认为「已可见」就不再滚，点击坐标落在视口边缘＝点空白。
+     * 这里在分发鼠标事件前再兜一层：要求元素完整落在视口内，否则直接改最近滚动容器的
+     * scrollTop 并逐个候选位置量 rect（该站点滚动容器 clientHeight=0，scrollIntoView 失效）。 */
+    await this._eval('window.__tripoEmbedShim.ensureInView(' + this._id + '); return true;').catch(() => {});
     const r = await this._eval('return window.__tripoEmbedShim.rect(' + this._id + ', false);').catch(() => null);
     if (!r || r.width <= 0 || r.height <= 0) {
       if (!opts.force) throw new Error('元素没有可点击区域');

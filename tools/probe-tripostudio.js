@@ -67,6 +67,28 @@ const OBJ = 'data:text/plain;base64,' + Buffer.from([
     check(!!box && box.w > 900 && box.h > 500, '窗口铺开', box ? box.w + '×' + box.h : 'null');
     check(!!box && box.bw > 900 && box.bh > 500, '.tps-app 撑满窗口 body', box ? box.bw + '×' + box.bh : 'null');
 
+    /* ---- 1.5 内嵌模式：网页独占窗口，不被侧栏 / 检查器 / 时间线裁切 ---- */
+    const embedLayout = await page.evaluate(() => {
+      const app = document.querySelector('#tripostudioWin .tps-app');
+      app.classList.add('is-embed');
+      const shown = el => !!el && getComputedStyle(el).display !== 'none';
+      const stage = app.querySelector('.tps-stage');
+      const out = {
+        appW: Math.round(app.getBoundingClientRect().width),
+        stageW: Math.round(stage.getBoundingClientRect().width),
+        rail: shown(app.querySelector('.tps-rail')),
+        side: shown(app.querySelector('.tps-side')),
+        inspect: shown(app.querySelector('.tps-inspect')),
+        timeline: shown(app.querySelector('.tps-timeline'))
+      };
+      app.classList.remove('is-embed');
+      return out;
+    });
+    check(!embedLayout.rail && !embedLayout.side && !embedLayout.inspect && !embedLayout.timeline,
+      '内嵌模式：收起侧栏 / 检查器 / 时间线', JSON.stringify(embedLayout));
+    check(embedLayout.stageW > embedLayout.appW - 4,
+      '内嵌模式：舞台占满整窗宽度', embedLayout.stageW + '/' + embedLayout.appW);
+
     /* ---- 2. 面板切换（真实点击 rail） ---- */
     await page.evaluate(() => {
       document.querySelector('#tripostudioWin .tps-rail-btn[data-panel="model"]').click();
@@ -89,8 +111,9 @@ const OBJ = 'data:text/plain;base64,' + Buffer.from([
         }
         return Promise.resolve({ ok: true });
       };
-      window.wfTripoWebImage = function (prompt, refs) {
+      window.wfTripoWebImage = function (prompt, refs, opts) {
         window.__tpsCalls.img++;
+        window.__tpsImgOpts = opts || {};
         return Promise.resolve({
           url: window.__tpsPng,
           file: 'mock-' + window.__tpsCalls.img + '.png',
@@ -112,6 +135,9 @@ const OBJ = 'data:text/plain;base64,' + Buffer.from([
       const ta = document.querySelector('#tripostudioWin [data-form="image.prompt"]');
       ta.value = '探针：一只低多边形恐龙';
       ta.dispatchEvent(new Event('input', { bubbles: true }));
+      const model = document.querySelector('#tripostudioWin [data-form="image.model"]');
+      model.value = 'nano';
+      model.dispatchEvent(new Event('change', { bubbles: true }));
       const btn = Array.from(document.querySelectorAll('#tripostudioWin .tps-side [data-act="genImage"]'))
         .filter(b => b.offsetParent)[0];
       if (btn) btn.click();
@@ -120,17 +146,28 @@ const OBJ = 'data:text/plain;base64,' + Buffer.from([
     await page.waitForTimeout(500);
     const imgState = await page.evaluate(() => {
       const s = window.TripStudio.state();
+      const modelEl = document.querySelector('#tripostudioWin [data-form="image.model"]');
+      const countEl = document.querySelector('#tripostudioWin [data-form="image.count"]');
       return {
         n: s.assets.length,
         kind: s.assets[0] && s.assets[0].kind,
         stage: window.TripStudio.getStage(),
         shown: !!document.querySelector('#tripostudioWin img[data-role="img"].is-on'),
-        calls: window.__tpsCalls.img
+        calls: window.__tpsCalls.img,
+        opts: window.__tpsImgOpts,
+        modelOptions: modelEl ? Array.from(modelEl.options).map(o => o.value) : null,
+        countOptions: countEl ? Array.from(countEl.options).map(o => o.value) : null
       };
     });
     check(imgState.n === 1 && imgState.kind === 'image', '生图：生成 1 个图像资源', JSON.stringify(imgState));
     check(imgState.stage === 'image' && imgState.shown, '生图：图像已载入 2D 视口');
     check(imgState.calls === 1, '生图：调用了 Tripo 生图节点');
+    check(!!imgState.modelOptions && imgState.modelOptions.join(',') === ',nano,gpt',
+      '生图：模型可选（页面默认 / Nano Banana 2 / GPT Image 2.5）', JSON.stringify(imgState.modelOptions));
+    check(!!imgState.countOptions && imgState.countOptions.join(',') === '1,2,3,4',
+      '生图：数量可选（1–4 张）', JSON.stringify(imgState.countOptions));
+    check(!!imgState.opts && imgState.opts.version === 'nano' && Number(imgState.opts.count) === 1,
+      '生图：模型与数量传入工作流节点', JSON.stringify(imgState.opts && { version: imgState.opts.version, count: imgState.opts.count }));
 
     /* ---- 5. 生模型（单图，用当前图像当参考） ---- */
     await page.evaluate(() => {

@@ -979,6 +979,7 @@ async function wfTripoWebImage(prompt, images, opts){
   const o = opts || {};
   const list = (Array.isArray(images) ? images : (images ? [images] : [])).filter(Boolean).slice(0, 3);
   const timeoutSec = Math.max(10, Math.min(900, Math.trunc(Number(o.timeoutSec) || 0) || 240));
+  const count = Math.max(1, Math.min(4, Math.trunc(Number(o.count) || 1)));
   const ctrl = new AbortController();
   const ext = o.signal;                       // 停止按钮：网页生成是长任务，必须能中断
   if(ext){
@@ -997,6 +998,9 @@ async function wfTripoWebImage(prompt, images, opts){
         // 比例：默认 1:1（可复现），显式传 'auto' 才跟随页面当前设置
         ratio: o.ratio === 'auto' ? '' : (o.ratio || '1:1'),
         mode: o.mode === 'text' || o.mode === 'image' ? o.mode : '',
+        // 生图模型 / 数量：留空表示沿用页面当前设置
+        version: String(o.version || ''),
+        count,
         timeoutSec
       }),
       signal: ctrl.signal
@@ -1004,7 +1008,19 @@ async function wfTripoWebImage(prompt, images, opts){
     let data = null;
     try { data = await res.json(); } catch(e) {}
     if(!res.ok || !data || !data.url) throw new Error((data && data.message) || ('Tripo 助手返回 HTTP ' + res.status));
-    return { url: data.url + '?t=' + Date.now(), file: data.file || '', canvas: !!data.canvas, message: data.message || '', refs: list.length };
+    const results = (Array.isArray(data.files) && data.files.length ? data.files : [{ url: data.url, file: data.file }])
+      .filter(it => it && it.url)
+      .map(it => ({ url: it.url + '?t=' + Date.now(), file: it.file || '' }));
+    if(!results.length) throw new Error('Tripo 助手没有返回图片地址');
+    return {
+      url: results[0].url,
+      file: results[0].file,
+      results,
+      count: results.length,
+      canvas: !!data.canvas,
+      message: data.message || '',
+      refs: list.length
+    };
   }catch(e){
     if(e && e.name === 'AbortError'){
       if(ext && ext.aborted) throw stopError();
@@ -1055,6 +1071,97 @@ async function wfTripoWebModel(image, opts){
     if(e && e.name === 'AbortError'){
       if(ext && ext.aborted) throw stopError();
       throw new Error('Tripo 网页生成超时（' + (timeoutSec + 60) + ' 秒）');
+    }
+    if(e instanceof TypeError) throw new Error('无法连接 Tripo 助手：请先启动项目（桌面端双击 start.bat），再点「打开登录页」');
+    throw e;
+  }finally{
+    clearTimeout(timer);
+  }
+}
+
+/* Tripo 网页账号：上传模型做智能 UV（自动展开）→ 返回带 UV 的 GLB
+   file 传 dataURL（前端读本地文件后编码）；Tripo 限制单部件、三角面 ≤8 万 */
+async function wfTripoWebUv(file, opts){
+  const o = opts || {};
+  if(!file) throw new Error('没有可上传的模型文件');
+  const timeoutSec = Math.max(60, Math.min(1800, Math.trunc(Number(o.timeoutSec) || 0) || 600));
+  const ctrl = new AbortController();
+  const ext = o.signal;
+  if(ext){
+    if(ext.aborted) throw stopError();
+    ext.addEventListener('abort', () => ctrl.abort());
+  }
+  const timer = setTimeout(() => ctrl.abort(), (timeoutSec + 60) * 1000);
+  try{
+    const res = await fetch(TRIPO_WEB_BASE + '/uv', {
+      method:'POST',
+      headers:{ 'Content-Type':'application/json' },
+      body: JSON.stringify({ file, name: o.name || 'model.glb', timeoutSec }),
+      signal: ctrl.signal
+    });
+    let data = null;
+    try { data = await res.json(); } catch(e) {}
+    if(!res.ok || !data || !data.url) throw new Error((data && data.message) || ('Tripo 助手返回 HTTP ' + res.status));
+    return { url: data.url + '?t=' + Date.now(), file: data.file || '', size: data.size || 0 };
+  }catch(e){
+    if(e && e.name === 'AbortError'){
+      if(ext && ext.aborted) throw stopError();
+      throw new Error('Tripo 智能 UV 超时（' + (timeoutSec + 60) + ' 秒）');
+    }
+    if(e instanceof TypeError) throw new Error('无法连接 Tripo 助手：请先启动项目（桌面端双击 start.bat），再点「打开登录页」');
+    throw e;
+  }finally{
+    clearTimeout(timer);
+  }
+}
+
+/* Tripo 网页账号：上传模型 + 参考图生成纹理 → 返回抓回的贴图图片地址。
+   model 传当前对象的 GLB dataURL；image/images 传参考图 dataURL（网页版必须给参考图）。
+   images 支持多视图（最多 4 张，图1 为正面）；keepUv 默认 true（沿用模型自带 UV）。 */
+async function wfTripoWebTex(model, image, opts){
+  const o = opts || {};
+  if(!model) throw new Error('没有可上传的模型文件');
+  const list = (Array.isArray(image) ? image : [image]).map(s => String(s || '')).filter(Boolean).slice(0, 4);
+  if(!list.length) throw new Error('缺少参考图');
+  const timeoutSec = Math.max(120, Math.min(1800, Math.trunc(Number(o.timeoutSec) || 0) || 900));
+  const ctrl = new AbortController();
+  const ext = o.signal;
+  if(ext){
+    if(ext.aborted) throw stopError();
+    ext.addEventListener('abort', () => ctrl.abort());
+  }
+  const timer = setTimeout(() => ctrl.abort(), (timeoutSec + 60) * 1000);
+  try{
+    const res = await fetch(TRIPO_WEB_BASE + '/tex', {
+      method:'POST',
+      headers:{ 'Content-Type':'application/json' },
+      body: JSON.stringify({
+        file: model,
+        image: list[0],
+        images: list,
+        name: o.name || 'model.glb',
+        resolution: o.resolution || '2k',
+        keepUv: o.keepUv !== false,
+        timeoutSec
+      }),
+      signal: ctrl.signal
+    });
+    let data = null;
+    try { data = await res.json(); } catch(e) {}
+    if(!res.ok || !data || !data.url) throw new Error((data && data.message) || ('Tripo 助手返回 HTTP ' + res.status));
+    return {
+      url: data.url + '?t=' + Date.now(),
+      file: data.file || '',
+      size: data.size || 0,
+      ext: data.ext || 'png',
+      model: data.modelUrl ? data.modelUrl + '?t=' + Date.now() : '',
+      modelFile: data.model || '',
+      modelSize: data.modelSize || 0
+    };
+  }catch(e){
+    if(e && e.name === 'AbortError'){
+      if(ext && ext.aborted) throw stopError();
+      throw new Error('Tripo 生成纹理超时（' + (timeoutSec + 60) + ' 秒）');
     }
     if(e instanceof TypeError) throw new Error('无法连接 Tripo 助手：请先启动项目（桌面端双击 start.bat），再点「打开登录页」');
     throw e;
