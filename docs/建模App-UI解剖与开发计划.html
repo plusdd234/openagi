@@ -195,6 +195,8 @@
   <a href="#s6">06 MVP 计划表</a>
   <a href="#s7">07 明确不做</a>
   <a href="#s8">08 风险</a>
+  <a href="#s9">09 工作台内核</a>
+  <a href="#s9b">09.5 渲染视图</a>
   <a href="#review">Astra 评审原文</a>
 </nav>
 
@@ -717,9 +719,145 @@
   </div>
 </section>
 
-<!-- ============ 评审 ============ -->
+<!-- ============ S9 ============ -->
+<section id="s9">
+  <h2><span class="no">09</span>工作台内核：面板 / 布局 / 命令（已生效）</h2>
+  <p class="lead"><b>状态：</b>已生效 · <b>日期：</b>2026-11-23 · <b>适用范围：</b>建模 App 外壳与后续并入的面板模块。<br>
+  本轮把「面板尺寸、分割条、命令入口」从 <code>model-desk.js</code> 的 DOM 字符串里抽成独立内核 <code>js/md-workbench.js</code>。目标不是改外观，而是把外壳变成可扩展的注册表：以后并入 UV、材质、动画、渲染面板时只注册，不再改外壳布局代码。第二轮在这个内核之上补齐了专业编辑器的外壳入口：工作区预设、顶栏常驻命令搜索、视口分角读数。</p>
+
+  <div class="grid3" style="margin-bottom:14px">
+    <div class="card">
+      <h3 style="margin:0 0 6px;font-size:14px">面板注册表</h3>
+      <p style="margin:0;color:var(--mute);font-size:12.6px">面板以 <code>{ id, 标题, 元素, 方向, 尺寸范围, 显隐读写口 }</code> 登记。外壳只认注册表，不认具体面板，新增面板不需要再写 <code>hidden</code> 同步逻辑。</p>
+    </div>
+    <div class="card">
+      <h3 style="margin:0 0 6px;font-size:14px">可调布局</h3>
+      <p style="margin:0;color:var(--mute);font-size:12.6px">大纲 / 右侧 / 内容浏览器各有分割条：拖动改尺寸、双击复位、方向键微调。尺寸与显隐写入 <code>openagi_modeldesk_layout_v1</code>，重开窗口按存档恢复。</p>
+    </div>
+    <div class="card">
+      <h3 style="margin:0 0 6px;font-size:14px">命令单一真源</h3>
+      <p style="margin:0;color:var(--mute);font-size:12.6px">菜单项、快捷键、顶栏搜索、命令面板共用一张命令表。<code>Ctrl+Shift+P</code> 或点击顶栏「命令」打开命令面板，支持分组 / 关键字 / 子序列搜索，最近使用优先。</p>
+    </div>
+  </div>
+
+  <div class="tablewrap" style="margin-bottom:14px">
+    <table>
+      <thead><tr><th style="width:190px">能力</th><th style="width:250px">入口</th><th>行为与边界</th></tr></thead>
+      <tbody>
+        <tr><td>面板尺寸</td><td><code>md-wb-gutter</code> 分割条</td><td>左栏向右拖变宽、右栏向右拖变窄、底栏向上拖变高；双击回到 210 / 300 / 198，键盘方向键 ±8（Shift ±24）</td></tr>
+        <tr><td>面板显隐</td><td>标题栏折叠按钮 / 视口「面板」下拉 / 窗口菜单 / 命令面板</td><td>全部收敛到 <code>toggleWorkbenchPanel()</code>；工具架只参与显隐，不参与拖拽</td></tr>
+        <tr><td>工作区预设</td><td>顶栏「工作区」按钮 / 窗口 → 工作区…</td><td>建模 / UV / 绘制 / 宽视口 四种组合，一次套用面板显隐、尺寸、编辑器模式与 UV 开关；手动拖分割条或切面板后标识变「自定义」，重启按存档反推</td></tr>
+        <tr><td>布局持久化</td><td>自动写入 <code>openagi_modeldesk_layout_v1</code></td><td><code>?nostore=1</code> 只禁写不禁读；启动阶段逐个注册面板时保留未注册面板的旧存档，不会因隐藏一个面板丢掉其它尺寸</td></tr>
+        <tr><td>命令面板</td><td><code>Ctrl+Shift+P</code> / 顶栏「命令」/ 窗口 → 命令面板…</td><td>三个入口打开同一块面板；↑↓ 选择、Enter 执行、Esc 关闭；不可用命令置灰并在状态行说明</td></tr>
+        <tr><td>视口读数</td><td>视口左下 / 右下角 HUD</td><td>左下常驻视图、着色与「选择 对象 N」（保留探针断言）；右下常驻点 / 面 / 边 / 对象 / rev 与网格状态，窄窗口按媒体查询收缩</td></tr>
+        <tr><td>重置布局</td><td>窗口 → 重置界面布局</td><td>尺寸与显隐回到默认（大纲 / 右侧 / 工具架显示，内容浏览器收起），并把工作区标识复位为「建模」，不影响文档与历史</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <div class="card" style="margin-bottom:14px">
+    <h3 style="margin:0 0 8px;font-size:14px">后续功能并入方式（对外扩展口）</h3>
+    <p style="margin:0 0 8px;color:var(--mute);font-size:12.6px">新模块不直接操作外壳 DOM，只调用 <code>window.modelDesk</code> 上的两个注册口。菜单 / 快捷键 / 命令面板会自动收录新命令。</p>
+    <pre style="margin:0;overflow:auto;font-size:12px;line-height:1.7;background:#faf9f5;border:1px solid var(--line);border-radius:8px;padding:12px"><code>// 新面板：登记尺寸范围 + 显隐读写口；再在它旁边加分割条
+modelDesk.registerPanel({
+  id: 'anim', title: '动画曲线', el: document.querySelector('.md-anim'),
+  axis: 'y', side: 'end', size: 180, min: 120, max: 420,
+  visible: () =&gt; st.panels.anim, setVisible: (v) =&gt; { st.panels.anim = v; syncPanels(); }
+});
+modelDesk.workbench().addSplitter('anim', { before: document.querySelector('.md-anim') });
+
+// 新命令：菜单 / 快捷键 / 命令面板同源
+modelDesk.registerCommand({
+  id: 'anim.play', label: '播放动画', group: '动画', shortcut: 'Space',
+  when: () =&gt; !!st.doc, run: () =&gt; playAnimation()
+});
+
+// 工作区预设：一次套用面板显隐 + 尺寸 + 模式
+modelDesk.workspace('wide');      // 建模 / uv / paint / wide
+modelDesk.getWorkspace();         // 当前标识，手动改布局后为「自定义」</code></pre>
+  </div>
+
+  <div class="card">
+    <h3 style="margin:0 0 8px;font-size:14px">验收路径</h3>
+    <p style="margin:0 0 6px;color:var(--mute);font-size:12.6px">本轮已跑通（无头，数据级断言，不靠截图）：</p>
+    <ul style="margin:0;padding-left:20px;font-size:12.6px;color:#3f3f46;line-height:1.9">
+      <li><code>node tools/test-headless.js modeldesk</code> → 5 / 5 通过（静态守卫 app-scan / ns-guard / conf-guard / css-links + 原有 App 探针）</li>
+      <li><code>node tools/probe-md-workbench.js</code> → 22 / 22 通过（面板登记、拖动 / 复位、命令执行、三种命令面板入口、工作区预设、HUD 分角读数、窄窗口顶栏、重载恢复与「自定义」标识）</li>
+      <li>全量 <code>node tools/test-headless.js --all</code>：除 gallery（Electron 单实例锁被正在运行的桌面实例占用，启动超时）外全绿；该失败与本次改动无关</li>
+    </ul>
+    <p style="margin:8px 0 0;color:var(--mute);font-size:12.6px"><b>明确未做：</b>面板拖拽换位 / 合并成页签组、多套工作区布局分别命名持久化。内核已把面板、命令与工作区组合抽象出来，这两项可以作为下一轮增强，不需要再改现有面板代码。</p>
+  </div>
+</section>
+
+<!-- ============ S9b ============ -->
+<section id="s9b">
+  <h2><span class="no">09.5</span>渲染视图：与视图工坊共用一套配置（已生效）</h2>
+  <p class="lead"><b>状态：</b>已生效 · <b>日期：</b>2026-11-23 · <b>适用范围：</b>建模 App 每个网格对象的属性面板「渲染视图」、视图工坊（apps/multiview）的参数与存档。<br>
+  建模 App 的对象属性里新增「渲染视图」，功能与视图工坊完整对齐，并且<b>不是复制一份参数表</b>：两边读写同一个参数内核与同一个存档 key，任意一边改参数，另一边立即同步。</p>
+
+  <div class="grid3" style="margin-bottom:14px">
+    <div class="card">
+      <h3 style="margin:0 0 6px;font-size:14px">渲染核共用</h3>
+      <p style="margin:0;color:var(--mute);font-size:12.6px"><code>js/model3d.js</code> 的 <code>Model3D.viewGrid</code> 零改动：同一份缩略图算法、同一份导出布局，两边的图不可能长得不一样。</p>
+    </div>
+    <div class="card">
+      <h3 style="margin:0 0 6px;font-size:14px">参数内核共用</h3>
+      <p style="margin:0;color:var(--mute);font-size:12.6px"><code>js/view-settings.js</code> 是唯一真源：常量、图层表、33 项 <code>FIELDS</code>、默认值、校验、<code>renderOpts</code>、布局计算都在这里。两个 App 各拿一份 state，但规则只有一份。</p>
+    </div>
+    <div class="card">
+      <h3 style="margin:0 0 6px;font-size:14px">配置与存档共用</h3>
+      <p style="margin:0;color:var(--mute);font-size:12.6px">两边都读写 <code>ViewSettings.SET_KEY = 'hf_mv_set'</code>；同一页面内再通过 <code>ViewSettings.watch / publish</code> 内存广播，建模 App 改视图组，视图工坊的 state 立刻跟上，反之亦然。该键以 <code>hf_</code> 开头，8787 中转会按现有规则自动同步，独立 <code>multiview.html</code> 与桌面 App 拿到的是同一份配置。</p>
+    </div>
+  </div>
+
+  <div class="tablewrap" style="margin-bottom:14px">
+    <table>
+      <thead><tr><th style="width:170px">能力</th><th style="width:260px">入口 / 契约</th><th>行为与边界</th></tr></thead>
+      <tbody>
+        <tr><td>视图组</td><td>属性面板「渲染视图」→ 视图 chips / 三·四·六·八视图预设</td><td>与视图工坊同一组 <code>VIEW_ORDER</code>；改动即时预览，并广播到视图工坊</td></tr>
+        <tr><td>画布与相机</td><td>正交 / 透视、纯色 / 平涂 / 法线 / UV 岛、列数、紧凑、间距 / 留白 / 线宽</td><td>参数名、默认值、校验规则逐项一致；间距 0、留白 1.08、线宽 1.4 等默认值与视图工坊相同</td></tr>
+        <tr><td>显示与图层</td><td>线框 / 角度线框 / UV 描边 / UV 岛 / 外轮廓 / 深度描边 / 深度灰 / 后期处理 / 背景 / 标签</td><td>勾选项与子参数一一对应；图层顺序、每层不透明度也可在面板里调整</td></tr>
+        <tr><td>导出</td><td>导出彩色 / 深度图 / 遮罩图、单格下载、导出预览、存入图库、恢复默认参数</td><td>布局走同一个 <code>exportLayout</code>；2048 / 4096 与格间距选项与视图工坊完全一致。这里的「恢复默认」是整套默认（含视图组 / 相机 / 列数 / 图层顺序），并同步给视图工坊</td></tr>
+        <tr><td>对象来源</td><td><code>MDViewRender.mount(host, ctx)</code></td><td>模型由外壳注入 <code>getSource()</code>（当前网格对象的 GLB dataURL）；模块不读文档、不碰 <code>window.MV.state</code></td></tr>
+        <tr><td>存入图库</td><td><code>ctx.saveToLib(name, dataURL)</code></td><td>由外壳注入资产库写入；没有资产库时在状态行说明，不静默失败</td></tr>
+        <tr><td>配置同步</td><td><code>ViewSettings.watch(key, fn)</code> / <code>publish(key, data, src)</code></td><td>同一页面内两边常驻时实时同步；<code>?nostore=1</code> 只禁落盘，内存广播照常；跨页面（独立 multiview.html）按同一 key 读写</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <div class="card" style="margin-bottom:14px">
+    <h3 style="margin:0 0 8px;font-size:14px">解耦契约：三层，谁都不认识对方的 UI</h3>
+    <pre style="margin:0;overflow:auto;font-size:12px;line-height:1.7;background:#faf9f5;border:1px solid var(--line);border-radius:8px;padding:12px"><code>Model3D.viewGrid(src, opts)        渲染核：只认 GLB / opts，不认识 App
+        ▲
+ViewSettings (js/view-settings.js) 参数内核：FIELDS / 默认值 / 校验 / 布局 / 存档 / watch-publish
+        ▲                                  ▲
+MDViewRender.mount(host, ctx)       视图工坊的 mv-state / mv-bind
+建模 App 属性面板                    视图工坊自己的一套 UI
+
+// 建模 App 只注入两个能力，不依赖 MV：
+MDViewRender.mount(host, {
+  nodeId, nodeName, rev,
+  getSource: () =&gt; exportSelectedBytes(nodeId).then(d =&gt; d.dataURL),
+  saveToLib: (name, dataURL) =&gt; deskApi.assetPut({ kind: 'image', ext: 'png', name, data: dataURL }),
+  setStatus: (msg, isErr) =&gt; setStatus(msg)
+});</code></pre>
+  </div>
+
+  <div class="card">
+    <h3 style="margin:0 0 8px;font-size:14px">验收路径</h3>
+    <p style="margin:0 0 6px;color:var(--mute);font-size:12.6px">无头、数据级断言，不靠截图：</p>
+    <ul style="margin:0;padding-left:20px;font-size:12.6px;color:#3f3f46;line-height:1.9">
+      <li><code>node tools/test-headless.js modeldesk</code> → 静态守卫全绿 + 建模 App 探针通过（含新增 13 条渲染视图断言：参数表同源 / 默认值一致 / 自动预览 / 视图增删 / 双向同步 / 窄栏不溢出 / 彩色与深度导出）</li>
+      <li><code>node tools/probe-mv-app.js</code> → 视图工坊探针通过（渲染、导出、透明底、线框均无回归；新增 1 条「外部改配置 → state / 视图 chips / 留白控件 / 成品图一起跟上」）</li>
+      <li><code>node tools/probe-md-workbench.js</code> → 工作台内核断言保持通过</li>
+    </ul>
+    <p style="margin:8px 0 0;color:var(--mute);font-size:12.6px"><b>范围边界：</b>纹理投射（视图工坊的「投射」页签：生图 → 反投影到 UV）属于另一条工作流，不并入对象属性面板；渲染 / 图层 / 导出这三块已完整对齐。<b>明确未做：</b>跨页面的「实时」同步 —— 桌面 App 与独立 <code>multiview.html</code> 之间靠同一个 <code>hf_mv_set</code> 与 8787 中转在下次加载时收敛；同页内的两个 App 才是即时互推。</p>
+  </div>
+</section>
+
+
 <section id="review">
-  <h2><span class="no">09</span>与 Astra 的评审记录</h2>
+  <h2><span class="no">10</span>与 Astra 的评审记录</h2>
   <p class="lead">上一轮已通过用户账号下的 <code>gpt-6-astra</code>（OpenAI 兼容接口）完成一次架构评审，回答原文如下，落地时采纳了三项：<b>face-vertex 不选 half-edge</b>、<b>补 evaluator/cache 层</b>、<b>Command 负责事务而 patch 只管数据</b>。<br>
   本轮（2026-11-03，UI 外壳落地后）想带新界面再复核一次，但接口返回 <b>HTTP 403「账户余额不足」</b>，未能发起对话；下面保留上一轮原文，并列出待补问的清单。</p>
   <details>
@@ -815,7 +953,7 @@
   </div>
 </section>
 
-<footer>建模 App · UI 解剖与开发计划表 · 2026-11-03 · 参照 Maya 2024 中文界面 · 架构评审 Astra（gpt-6-astra）</footer>
+<footer>建模 App · UI 解剖与开发计划表 · 2026-11-23 · 参照 Maya 2024 中文界面 · 架构评审 Astra（gpt-6-astra）</footer>
 </div>
 
 <script>
