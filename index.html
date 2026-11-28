@@ -40,6 +40,12 @@
 
 <header class="appbar">
   <div class="appbar-left">
+    <!-- 工作流栏收纳：收起后整列宽度归零（不再留一条只放按钮的窄轨），开关常驻顶栏左侧。
+         开关只在工作台这一页出现 —— 进工作流编辑器时 #homeView 隐藏，侧栏一并撤场（CSS 里用 :has 处理）。 -->
+    <button type="button" class="icon-btn appbar-side-toggle" id="btnDeskSideToggle"
+            title="收起工作流栏" aria-label="收起工作流栏" aria-expanded="true" aria-controls="deskSideList">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m14.5 6-6 6 6 6"/></svg>
+    </button>
     <!-- 返回主页：App 页是「翻过去」的一页，没有自己的标题栏了，回桌面只留这一个入口。
          桌面上本来就在主页，所以按钮只在 App 页显示（desk-shell.js 切 .show）。 -->
     <button class="icon-btn appbar-home" id="btnDeskHome" aria-label="返回主页" title="返回主页">
@@ -88,10 +94,6 @@
     <div class="desk-side-head">
       <span class="desk-side-title">工作流</span>
       <span class="desk-side-count" id="deskSideCount">0</span>
-      <button type="button" class="desk-side-toggle" id="btnDeskSideToggle"
-              title="收起工作流栏" aria-label="收起工作流栏" aria-expanded="true" aria-controls="deskSideList">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m14.5 6-6 6 6 6"/></svg>
-      </button>
     </div>
     <!-- 新建按钮放顶部：列表是主要操作区，入口不该被挤在下面 -->
     <button class="desk-side-new" id="btnDeskNewFlow">

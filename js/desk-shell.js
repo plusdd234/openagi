@@ -692,8 +692,8 @@ $('deskWall').addEventListener('pointerdown', e => {
 });
 
 /* ---------------- 左侧工作流栏收纳 ----------------
- * 收起后只留一条 46px 的窄轨，展开按钮留在原位；桌面画布自动铺满。
- * 只切 .collapsed，列表 DOM 不重建，展开时滚动位置和选中态都还在。
+ * 开关常驻顶栏左侧；收起后侧栏整列宽度归零（不再留一条只放按钮的窄轨），
+ * 桌面画布自动铺满。只切 .collapsed，列表 DOM 不重建，展开时滚动位置和选中态都还在。
  * 状态记 localStorage，下次进来保持上次的样子。 */
 (function bindDeskSideCollapse(){
   const side = document.querySelector('.home.desk .desk-side');

@@ -20,34 +20,17 @@
     font-family: var(--mono); font-size: 10px; color: #6a7488;
     background: #eceef2; border-radius: 999px; padding: 0 6px; min-width: 18px; text-align: center;
   }
-  .desk-side-toggle {
-    flex: 0 0 auto; margin-left: auto; width: 22px; height: 22px; padding: 0;
-    display: grid; place-items: center;
-    border: 1px solid transparent; border-radius: 6px; background: transparent;
-    color: #8a9098; cursor: pointer;
-    transition: color .13s, background .13s, border-color .13s;
-  }
-  .desk-side-toggle:hover { color: #1f2328; background: #eceef2; border-color: #e1e4e9; }
-  .desk-side-toggle svg { width: 14px; height: 14px; display: block; transition: transform .2s ease; }
+  /* 顶栏里的收纳开关：图标方向跟着 aria-expanded 走（展开时「‹」= 收起，收起时「›」= 展开） */
+  .appbar-side-toggle svg { width: 14px; height: 14px; display: block; transition: transform .2s ease; }
+  .appbar-side-toggle[aria-expanded="false"] svg { transform: rotate(180deg); }
+  /* 侧栏只属于工作台这一页：进工作流编辑器后 #homeView 隐藏，开关一起隐藏 */
+  body:has(#homeView.hidden) .appbar-side-toggle { display: none; }
 
-  /* ---- 收纳态：整条侧栏收成一条窄轨 ----
-     只留标题栏里的展开按钮，正文全部撤场。宽度走 CSS 过渡，
-     桌面画布会自动铺开，不靠 JS 算尺寸。 */
-  .desk-side.collapsed { width: 46px; padding: 10px 6px; }
-  .desk-side.collapsed .desk-side-head { justify-content: center; padding: 2px 0 8px; }
-  .desk-side.collapsed .desk-side-title,
-  .desk-side.collapsed .desk-side-count,
-  .desk-side.collapsed .desk-side-new,
-  .desk-side.collapsed .desk-side-list,
-  .desk-side.collapsed .desk-side-foot { display: none; }
-  .desk-side.collapsed .desk-side-toggle { margin-left: 0; }
-  /* 窄轨里只剩这一个可点的东西：给它一层实底，别让人以为是个装饰箭头 */
-  .desk-side.collapsed .desk-side-toggle {
-    width: 26px; height: 26px; background: #fff; border-color: #e1e4e9;
-    color: #5a6068; box-shadow: 0 1px 2px rgba(28,38,60,.08);
-  }
-  .desk-side.collapsed .desk-side-toggle:hover { background: #f7f8fa; color: #1f2328; border-color: #cfd4db; }
-  .desk-side.collapsed .desk-side-toggle svg { transform: rotate(180deg); }
+  /* ---- 收纳态：整条侧栏收成 0 宽 ----
+     开关已经搬到顶栏，这里不再留窄轨：宽度 / 内边距一起归零，
+     桌面画布自动铺满，不靠 JS 算尺寸。 */
+  .desk-side.collapsed { width: 0; min-width: 0; padding: 0; border-right: 0; box-shadow: none; overflow: hidden; }
+  .desk-side.collapsed > * { display: none; }
   .desk-side-list { flex: 1 1 auto; min-height: 0; overflow-y: auto; overflow-x: hidden; display: flex; flex-direction: column; gap: 1px; }
   .desk-side-new {
     margin-bottom: 8px; height: 30px; display: flex; align-items: center; justify-content: center; gap: 6px;

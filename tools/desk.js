@@ -179,7 +179,8 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     return {
       open: !!win && !win.classList.contains('hidden'),
       cards: document.querySelectorAll('#mcStore .ms-card').length,
-      title: (document.querySelector('#mcStore .ms-title') || {}).textContent || '',
+      /* 商店改版后标题挪到左侧品牌区（.ms-brand-name），旧的 .ms-title 已不存在 */
+      title: (document.querySelector('#mcStore .ms-brand-name') || {}).textContent || '',
       hasLlama: !!document.querySelector('.desk-app[data-app="store"] .desk-app-img'),
       inHost: host.contains(win),
       appOpen: document.getElementById('deskWall').classList.contains('app-open'),

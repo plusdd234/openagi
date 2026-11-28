@@ -312,10 +312,13 @@
      桌面上也显示：返回主页不等于关掉 App，藏起来会让人以为它们都没了。
      左右两侧固定、由这条吃掉剩余空间并横向滚动：标签再多也不会把「资产」和齿轮挤出去。 */
   .appbar-left, .appbar-right { flex: 0 0 auto; }
+  /* 页签贴着顶栏下沿：容器自己向下多占 1px 盖住分隔线，
+     当前页签的白底才能和下方内容连成一片（浏览器页签的做法）。 */
   .appbar-tabs {
     display: none;                       /* 没有打开过的 App 时整条不占位，见 deskTabRender */
-    flex: 1 1 auto; min-width: 0; height: 100%;
-    align-items: center; gap: 4px; padding: 0 18px;
+    flex: 1 1 auto; min-width: 0;
+    align-self: stretch; margin-bottom: -1px;
+    align-items: flex-end; gap: 3px; padding: 0 18px;
     overflow-x: auto; overflow-y: hidden;
     /* 52px 高的条上再挂一条滚动条会把内容顶歪；滚动本身靠触控板/滚轮与 Ctrl+Tab */
     scrollbar-width: none;
@@ -329,23 +332,22 @@
 
   .abt {
     display: inline-flex; align-items: center; gap: 6px; flex: 0 0 auto;
-    max-width: 168px; height: 28px; padding: 0 3px 0 8px;
-    border-radius: 8px; border: 1px solid transparent;
-    /* 未选中也要有一层极淡的底：桌面上没有当前 App 时，全是文字的标签看着像纯装饰，
-       点不点得动全靠猜。这层底让它一眼是「一排可点的块」。 */
-    background: rgba(28,38,60,.045);
+    max-width: 168px; height: 34px; padding: 0 3px 0 10px;
+    /* 底边不圆、不留边：页签坐在顶栏分隔线上，和下面的内容对齐成一排 */
+    border-radius: 9px 9px 0 0; border: 1px solid transparent; border-bottom: 0;
+    /* 未选中也要有一层极淡的底：全是文字的标签看着像纯装饰，点不点得动全靠猜 */
+    background: rgba(28,38,60,.035);
     color: #5a6068; font: inherit; font-size: 11.5px; cursor: pointer;
     transition: background .15s ease, color .15s ease, border-color .15s ease, box-shadow .15s ease;
   }
-  .abt:hover { background: rgba(28,38,60,.085); color: #1f2328; }
-  /* 当前 App：白底浮起 + 底边一道金黄——顶栏本身是白到浅灰的渐变，
-     只给白底的话几乎看不出选中，那道黄边才是「我现在在这儿」的信号。 */
+  .abt:hover { background: rgba(28,38,60,.075); color: #1f2328; }
+  /* 当前 App：白底一直铺到分隔线上（与下方内容连通），顶端一道金黄当「我在这儿」的信号 */
   .abt.on {
     background: #fff; border-color: #e4e7ec; color: #1f2328; font-weight: 600;
     box-shadow:
-      0 1px 3px rgba(28,38,60,.10),
+      0 1px 3px rgba(28,38,60,.08),
       inset 0 1px 0 #fff,
-      inset 0 -2px 0 #f0b429;
+      inset 0 2px 0 #f0b429;
   }
   .abt:active { box-shadow: inset 0 1px 2px rgba(28,38,60,.10); }
   .abt-ico { flex: none; width: 15px; height: 15px; display: grid; place-items: center; color: #8a9098; }
