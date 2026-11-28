@@ -1383,15 +1383,27 @@ async function runOnce(context, page, prompt, opts = {}) {
   return { ok: true, file: files[0], files };
 }
 
-/* ---------- 生成 3D 模型（图片 → 3D） ---------- */
-const MODEL_PAGE_RE = /\/workspace\/generate/i;
+/* ---------- 生成 3D 模型（图片 → 3D） ----------
+ * ⚠ 不能写成 /\/workspace\/generate/：生图页是 /workspace/generate-image，
+ *   前缀相同，会被一并判成生模型页，于是模型自动化跑到生图页上点按钮。
+ *   只认 generate 后面紧跟路径分隔或结尾。 */
+const MODEL_PAGE_RE = /\/workspace\/generate(?:[/?#]|$)/i;
+
+// URL → 工作台类型。页面切换、就绪判定、错误提示都以它为准。
+function pageKind(page) {
+  const u = (page && page.url && page.url()) || '';
+  if (/\/workspace\/generate-image(?:[/?#]|$)/i.test(u)) return 'image';
+  if (/\/workspace\/smart-uv(?:[/?#]|$)/i.test(u)) return 'uv';
+  if (/\/workspace\/texture(?:[/?#]|$)/i.test(u)) return 'tex';
+  if (MODEL_PAGE_RE.test(u)) return 'model';
+  return 'other';
+}
+const KIND_LABEL = { image: '生图页', model: '生模型页', uv: '智能 UV 页', tex: '纹理生成页', other: '其它页面' };
 
 async function ensureModelPage(page) {
-  if (MODEL_PAGE_RE.test(page.url() || '')) return page.url();
+  if (pageKind(page) === 'model') return page.url();
   try {
-    const origin = new URL(page.url()).origin;
-    await page.goto(origin + '/zh/workspace/generate', { waitUntil: 'domcontentloaded', timeout: 60000 });
-    await sleep(2500);
+    await ensureWorkspace(page, 'model');
   } catch (e) {
     log('打开生成页提示：' + e.message);
   }
@@ -2634,7 +2646,12 @@ async function ensureBrowser() {
   if (srvCtx) {
     const pages = srvCtx.pages().filter(p => !p.isClosed());
     if (pages.length) {
-      if (!srvPage || srvPage.isClosed() || !pages.includes(srvPage)) srvPage = pages[0];
+      /* guest 里可能同时有多个页（用户在内嵌窗口点开过链接）。
+       * 取 Tripo 工作台那一页，而不是盲取 pages[0] —— 否则自动化会操作到
+       * 一个和生成无关的标签页上。 */
+      if (!srvPage || srvPage.isClosed() || !pages.includes(srvPage)) {
+        srvPage = pages.find(p => /^https:\/\/studio\.tripo3d\.(com|ai)\//i.test(p.url() || '')) || pages[0];
+      }
       return { context: srvCtx, page: srvPage };
     }
     srvCtx = null;
@@ -2652,11 +2669,14 @@ async function ensureBrowser() {
 
 async function computeReady(page) {
   const now = Date.now();
-  if (readyCache.at && now - readyCache.at < 4000) return readyCache;
-  let ready = false, title = '', url = '', blocked = '';
+  const kindNow = pageKind(page);
+  const urlNow = page.url();
+  /* 缓存必须带 URL：页面被切走（用户点 tab / 上一个任务导航）后，
+   * 4 秒内还返回旧页面的 ready 会直接把生图自动化放进错误页面。 */
+  if (readyCache.at && now - readyCache.at < 4000 && readyCache.url === urlNow && readyCache.kind === kindNow) return readyCache;
+  let ready = false, title = '', url = urlNow, blocked = '';
   try {
     title = await page.title();
-    url = page.url();
     // Cloudflare 人机验证页：标题是「请稍候…」，页面文案含「验证您是否是真人」
     if (/请稍候|just a moment|attention required/i.test(title || '')) {
       blocked = 'cloudflare';
@@ -2664,10 +2684,71 @@ async function computeReady(page) {
       const body = await page.evaluate(() => (document.body ? document.body.innerText : '').slice(0, 400)).catch(() => '');
       if (/验证您是否是真人|正在验证您是否是真人|checking your browser/i.test(body || '')) blocked = 'cloudflare';
     }
-    ready = !blocked && !!(await findPromptInput(page)) && !!(await findGenerateButton(page));
+    /* 生图就绪必须同时满足「在生图页」：生模型页也有输入框和「生成」按钮，
+     * 只认控件会在生模型页误判为就绪，然后把提示词写进生模型面板。 */
+    ready = !blocked && kindNow === 'image'
+      && !!(await findPromptInput(page)) && !!(await findGenerateButton(page));
   } catch {}
-  readyCache = { at: now, ready, url, title, blocked };
+  readyCache = { at: now, ready, url, title, blocked, kind: kindNow };
   return readyCache;
+}
+
+/* ---------- 工作台路由：谁调用谁负责把页面切到自己那一页 ----------
+ * 生图 / 生模型 / 智能 UV / 纹理生成是四个独立 URL，共用同一个 guest 页面。
+ * 之前只有生模型会导航，生图完全依赖「用户已经在生图页」，于是任何一个
+ * 任务跑完后页面停在别处，下一次生图就会在错误的页面上操作。
+ * 这里统一成：调用前先比 URL → 不同就 goto → 再等该页自己的就绪标志。 */
+const WORKSPACE_PATHS = {
+  image: '/zh/workspace/generate-image',
+  model: '/zh/workspace/generate',
+  uv: '/zh/workspace/smart-uv',
+  tex: '/zh/workspace/texture',
+};
+
+function tripoOriginOf(page) {
+  try {
+    const u = new URL(page.url());
+    if (/^studio\.tripo3d\.(com|ai)$/i.test(u.hostname)) {
+      const m = /^\/(zh|en)\//.exec(u.pathname);
+      return { origin: u.origin, locale: m ? m[1] : 'zh' };
+    }
+  } catch (e) {}
+  return { origin: 'https://studio.tripo3d.ai', locale: 'zh' };
+}
+
+async function workspaceReady(page, kind) {
+  if (kind === 'image') return computeReady(page);
+  if (kind === 'model') return computeModelReady(page);
+  if (kind === 'uv' || kind === 'tex') {
+    const input = await findUvInput(page).catch(() => null);
+    return { ready: !!input, url: page.url() };
+  }
+  return { ready: false, url: page.url() };
+}
+
+async function ensureWorkspace(page, kind, opts = {}) {
+  const from = pageKind(page);
+  if (from === kind) return { ok: true, switched: false, from, kind, url: page.url() };
+  if (!WORKSPACE_PATHS[kind]) return { ok: false, from, kind, url: page.url(), message: '未知工作台：' + kind };
+  const { origin, locale } = tripoOriginOf(page);
+  const target = origin + WORKSPACE_PATHS[kind].replace(/^\/zh\//, '/' + locale + '/');
+  log(`切换工作台：${KIND_LABEL[from] || from} → ${KIND_LABEL[kind] || kind}`);
+  await page.goto(target, { waitUntil: 'domcontentloaded', timeout: 60000 })
+    .catch(e => log('切换页面提示：' + e.message));
+  readyCache = { at: 0, ready: false, url: '', title: '', kind: '' };
+  await sleep(1200);
+  const deadline = Date.now() + Math.max(5000, Number(opts.timeoutMs) || 45000);
+  let st = { ready: false };
+  while (Date.now() < deadline) {
+    st = await workspaceReady(page, kind).catch(() => ({ ready: false }));
+    if (st.ready) return { ok: true, switched: true, from, kind, url: page.url() };
+    await sleep(700);
+  }
+  return {
+    ok: false, switched: true, from, kind, url: page.url(),
+    blocked: (st && st.blocked) || '',
+    message: `没能进入${KIND_LABEL[kind] || kind}（当前：${KIND_LABEL[pageKind(page)] || '未知页面'}）`,
+  };
 }
 
 function sendJson(res, code, obj) {
@@ -2749,7 +2830,7 @@ async function startServer() {
         const m = await computeModelReady(page).catch(() => ({ ready: false }));
         sendJson(res, 200, Object.assign({
           ok: true, running: true, ready: r.ready, modelReady: !!m.ready,
-          url: r.url, title: r.title,
+          kind: pageKind(page), url: r.url, title: r.title,
         }, embed));
         return;
       }
@@ -2824,20 +2905,29 @@ async function startServer() {
         const count = Math.max(1, Math.min(4, Math.trunc(Number(body.count) || 1)));
         const timeoutSec = Math.max(10, Math.min(900, Number(body.timeoutSec) || TIMEOUT_SEC));
         if (!prompt) { sendJson(res, 400, { ok: false, message: '缺少提示词' }); return; }
+        /* 先占位再 await：原来的「先查后设」中间隔着 ensureBrowser，
+         * 两个请求会同时通过检查，然后在同一个 guest 上并行操作。 */
         if (srvBusy) { sendJson(res, 429, { ok: false, message: '上一张仍在生成，请稍候' }); return; }
-        // 内嵌模式下 guest 可能还没被 App 创建，先交给 ensureBrowser 探测一轮再判失败
-        if (!srvCtx && !EMBED_CDP) {
-          sendJson(res, 409, { ok: false, message: '请先在设置里点「打开登录页」，登录并进入生图页面' });
-          return;
-        }
-        const { context, page } = await ensureBrowser();
-        const ready = await computeReady(page);
-        if (!ready.ready) {
-          sendJson(res, 409, { ok: false, message: '浏览器里尚未进入生图页面，请先登录并打开生图页' });
-          return;
-        }
         srvBusy = true;
         try {
+          // 内嵌模式下 guest 可能还没被 App 创建，先交给 ensureBrowser 探测一轮再判失败
+          if (!srvCtx && !EMBED_CDP) {
+            sendJson(res, 409, { ok: false, message: '请先在设置里点「打开登录页」，登录并进入生图页面' });
+            return;
+          }
+          const { context, page } = await ensureBrowser();
+          /* 生图必须先回到生图页：上一个任务（生模型 / UV / 纹理）会把同一个 guest
+           * 留在别的 URL 上，不切回来就会把提示词写进对方的输入框。 */
+          const ws = await ensureWorkspace(page, 'image');
+          if (!ws.ok) {
+            sendJson(res, 409, {
+              ok: false,
+              message: (ws.blocked === 'cloudflare'
+                ? 'Tripo 正在要求人机验证，请在内嵌窗口里完成验证后重试'
+                : ws.message + '，请在内嵌窗口里登录后重试'),
+            });
+            return;
+          }
           const r = await runOnce(context, page, prompt, { images, ratio, mode, version, count, timeoutSec });
           if (!r.file) { sendJson(res, 500, { ok: false, message: r.message || '生成失败' }); return; }
           const files = (Array.isArray(r.files) && r.files.length ? r.files : [r.file]).map(file => ({
@@ -2883,10 +2973,22 @@ async function startServer() {
           : !!opts.image;
         if (!hasRef) { sendJson(res, 400, { ok: false, message: '缺少参考图' }); return; }
         if (srvBusy) { sendJson(res, 429, { ok: false, message: '上一次生成仍在进行，请稍候' }); return; }
-        if (!srvCtx && !EMBED_CDP) { sendJson(res, 409, { ok: false, message: '请先在设置里点「打开登录页」，登录并进入生成页' }); return; }
-        const { context, page } = await ensureBrowser();
         srvBusy = true;
         try {
+          if (!srvCtx && !EMBED_CDP) { sendJson(res, 409, { ok: false, message: '请先在设置里点「打开登录页」，登录并进入生成页' }); return; }
+          const { context, page } = await ensureBrowser();
+          /* 同 /generate：先切到生模型页。生图页 /workspace/generate-image 与它只差
+           * 一个后缀，旧正则会把生图页误判成生模型页，模型自动化就跑错页面。 */
+          const ws = await ensureWorkspace(page, 'model');
+          if (!ws.ok) {
+            sendJson(res, 409, {
+              ok: false,
+              message: (ws.blocked === 'cloudflare'
+                ? 'Tripo 正在要求人机验证，请在内嵌窗口里完成验证后重试'
+                : ws.message + '，请在内嵌窗口里登录后重试'),
+            });
+            return;
+          }
           const r = await runModelOnce(context, page, opts);
           if (!r.file) { sendJson(res, 500, { ok: false, message: r.message || '生成失败' }); return; }
           sendJson(res, 200, {
@@ -2908,13 +3010,13 @@ async function startServer() {
         const timeoutSec = Math.max(60, Math.min(1800, Number(body.timeoutSec) || 600));
         if (!src) { sendJson(res, 400, { ok: false, message: '缺少模型文件' }); return; }
         if (srvBusy) { sendJson(res, 429, { ok: false, message: '上一项任务仍在进行，请稍候' }); return; }
-        if (!srvCtx && !EMBED_CDP) {
-          sendJson(res, 409, { ok: false, message: '请先在设置里点「打开登录页」，登录并进入 Tripo 工作台' });
-          return;
-        }
-        const { context, page } = await ensureBrowser();
         srvBusy = true;
         try {
+          if (!srvCtx && !EMBED_CDP) {
+            sendJson(res, 409, { ok: false, message: '请先在设置里点「打开登录页」，登录并进入 Tripo 工作台' });
+            return;
+          }
+          const { context, page } = await ensureBrowser();
           const r = await runUvOnce(context, page, { file: src, name, timeoutSec });
           if (!r.file) { sendJson(res, 500, { ok: false, message: r.message || '智能 UV 失败' }); return; }
           sendJson(res, 200, {
@@ -2942,13 +3044,13 @@ async function startServer() {
         if (!src) { sendJson(res, 400, { ok: false, message: '缺少模型文件' }); return; }
         if (!image && !images.length) { sendJson(res, 400, { ok: false, message: '缺少参考图' }); return; }
         if (srvBusy) { sendJson(res, 429, { ok: false, message: '上一项任务仍在进行，请稍候' }); return; }
-        if (!srvCtx && !EMBED_CDP) {
-          sendJson(res, 409, { ok: false, message: '请先在设置里点「打开登录页」，登录并进入 Tripo 工作台' });
-          return;
-        }
-        const { context, page } = await ensureBrowser();
         srvBusy = true;
         try {
+          if (!srvCtx && !EMBED_CDP) {
+            sendJson(res, 409, { ok: false, message: '请先在设置里点「打开登录页」，登录并进入 Tripo 工作台' });
+            return;
+          }
+          const { context, page } = await ensureBrowser();
           const r = await runTexOnce(context, page, { file: src, image, images, name, timeoutSec, resolution, keepUv });
           if (!r.file) { sendJson(res, 500, { ok: false, message: r.message || '纹理生成失败' }); return; }
           sendJson(res, 200, {
@@ -2995,6 +3097,7 @@ module.exports = {
   runUvOnce, resolveModelFile,
   runTexOnce, extractGlbTexture, findTexRefSlots,
   saveImage, fetchBytesViaCdp,
+  pageKind, ensureWorkspace, WORKSPACE_PATHS, computeModelReady,
 };
 
 if (require.main === module) {

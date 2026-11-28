@@ -251,7 +251,9 @@ function writePNG(file, w, h, rgb) {
       JSON.stringify({ layersKept: saved.layersKept, stored: saved.stored, key: saved.key, hasAsset: saved.hasAsset }));
 
     /* UV 底图必须与视口同源：有图层时铺 MDTexMix 的合成画布，
-     * 而不是导入时抽出的 slotMaps（那张已经不参与渲染）。 */
+     * 而不是导入时抽出的 slotMaps（那张已经不参与渲染）。
+     * 同时直接量画布像素：底图是 <canvas>（没有 naturalWidth），
+     * 曾经因为只认 naturalWidth 导致「徽标写着合成（1 层）但画布一片空白」。 */
     const uvBase = await page.evaluate(async () => {
       const btn = document.querySelector('[data-md-act="uv"]');
       if (!btn) return { open: false };
@@ -264,12 +266,24 @@ function writePNG(file, w, h, rgb) {
       if (cv && cv.getContext) {
         px = Array.from(cv.getContext('2d').getImageData(cv.width >> 1, cv.height >> 1, 1, 1).data);
       }
+      /* UV 画布上真实画出来的红色像素占比：0 = 底图没铺上去 */
+      let red = 0, total = 0;
+      const uvCv = document.getElementById('mdUvCanvas');
+      if (uvCv && uvCv.getContext) {
+        const data = uvCv.getContext('2d').getImageData(0, 0, uvCv.width, uvCv.height).data;
+        for (let i = 0; i < data.length; i += 16) {
+          total++;
+          if (data[i] > 180 && data[i + 1] < 110 && data[i + 2] < 110) red++;
+        }
+      }
       const close = document.querySelector('#mdUvWin [data-uvact="close"]');
       if (close) close.click();
-      return { open: s.uvOpen, map: s.uvMap, name: s.uvMapName, px };
+      return { open: s.uvOpen, map: s.uvMap, name: s.uvMapName, px, red, total };
     });
-    check(uvBase.open && uvBase.map && !!uvBase.name && !!uvBase.px && uvBase.px[0] > 250,
-      'UV 底图 = 视口合成结果（有图层时铺合成图，不铺导入贴图）', JSON.stringify(uvBase));
+    check('UV 底图 = 视口合成结果（有图层时铺合成图，不铺导入贴图）',
+      uvBase.open && uvBase.map && !!uvBase.name && !!uvBase.px && uvBase.px[0] > 250, JSON.stringify(uvBase));
+    check('UV 画布真的画出底图（合成层是 canvas，不能只认 naturalWidth）',
+      uvBase.total > 0 && uvBase.red / uvBase.total > 0.02, JSON.stringify({ red: uvBase.red, total: uvBase.total }));
 
     /* 模型 + 贴图压缩包：OBJ 用 MTL 指路，FBX 用 Texture/Video 节点指路 */
     const pkg = await page.evaluate(async () => {

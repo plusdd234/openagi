@@ -132,18 +132,7 @@
   padding: 1px 4px; white-space: nowrap;
 }
 
-/* ---------- 2. 状态行（工具 / 坐标 / 吸附 + 文档动作） ---------- */
-.md-toolbar {
-  flex: 0 0 28px; height: 28px;
-  display: flex; align-items: center; gap: 4px;
-  padding: 0 8px;
-  background: #f6f7f9;
-  border-bottom: 1px solid var(--md-line);
-  box-shadow: inset 0 1px 0 rgba(255,255,255,.05);
-  overflow: hidden;
-}
-.md-tb-left, .md-tb-right { display: flex; align-items: center; gap: 3px; min-width: 0; }
-.md-tb-right { margin-left: auto; }
+/* ---------- 2. 状态行（已移除：文档动作走菜单，四视图并入左侧竖条） ---------- */
 .md-sep {
   flex: 0 0 1px; width: 1px; height: 16px; margin: 0 4px;
   background: #f3f5f7; box-shadow: 1px 0 0 #4a4a4a;
@@ -154,14 +143,6 @@
   color: #3b4147; font-size: 12px; line-height: 1;
   border: 1px solid transparent; border-radius: 2px;
 }
-.md-chip {
-  height: 20px; padding: 0 8px; flex: 0 0 auto;
-  border: 1px solid #e3e6ea; border-top-color: #eceef2; border-radius: 3px;
-  background: #f9fafb; color: #3b4147;
-  font: inherit; font-size: 10.5px; cursor: pointer; white-space: nowrap;
-}
-.md-chip:hover { background: #fbfbfc; color: #1f2328; }
-.md-chip.on { background: var(--md-on); border-color: var(--md-on-line); border-top-color: #7db3e6; color: #1f2328; }
 .md-act {
   height: 20px; padding: 0 8px; flex: 0 0 auto;
   border: 1px solid #e3e6ea; border-top-color: #eceef2; border-radius: 3px;
@@ -174,39 +155,8 @@
 .md-act:disabled { opacity: .4; cursor: default; background: #f9fafb; color: #3b4147; }
 .md-act.primary { background: #3d8ee0; border-color: #2b7cd3; border-top-color: #7db3e6; color: #fff; }
 .md-act.primary:hover { background: #3d8ee0; }
-.md-tbst { font-size: 10px; color: #6a7488; padding: 0 3px; white-space: nowrap; flex: 0 0 auto; }
 
-/* ---------- 3. 工具架 ---------- */
-.md-shelf {
-  flex: 0 0 58px; height: 58px;
-  display: flex; flex-direction: column; gap: 3px;
-  padding: 3px 7px 4px;
-  background: linear-gradient(180deg, #f9fafb 0%, #f9fafb 100%);
-  border-bottom: 1px solid var(--md-line);
-  box-shadow: inset 0 1px 0 rgba(255,255,255,.06);
-  overflow: hidden;
-}
-.md-shelf-tabs { display: flex; align-items: center; gap: 2px; height: 19px; overflow: hidden; }
-.md-stab {
-  font-size: 10.5px; color: #6a7488; padding: 0 9px;
-  height: 19px; line-height: 18px;
-  border: 1px solid transparent; border-radius: 3px; white-space: nowrap;
-}
-.md-stab.on {
-  background: #fbfbfc; border-color: #e3e6ea; border-top-color: #5c5c5c;
-  color: #1f2328; box-shadow: 0 1px 0 rgba(0,0,0,.25);
-}
-.md-shelf-grid { display: flex; align-items: center; gap: 3px; height: 30px; overflow: hidden; }
-.md-sico {
-  display: inline-flex; align-items: center; justify-content: center;
-  width: 25px; height: 27px; flex: 0 0 auto;
-  border: 1px solid transparent; border-radius: 3px;
-  color: #3b4147; font-size: 14px; line-height: 1;
-  cursor: default; opacity: .88;
-}
-.md-sico { color: var(--c, #3b4147); }
-.md-sico svg { width: 17px; height: 17px; display: block; }
-.md-sico:hover { background: #fbfbfc; border-color: #e3e6ea; opacity: 1; }
+/* ---------- 3. 工具架（已并入右侧工具箱，顶部横栏移除） ---------- */
 
 /* ---------- 4. 主区 ---------- */
 .md-main { flex: 1 1 auto; min-height: 0; min-width: 0; display: flex; background: var(--md-bg); }
@@ -994,14 +944,8 @@ button.md-vpi:disabled { opacity: .35; cursor: default; }
 }
 
 /* ---------- 9. 基础体面板（M5） ----------
- * Shelf 的前几个图标从 span 改成 button，这里把它们调回和 span 完全一致的外观；
- * 参数面板走覆盖层，配色沿用 .md-ov 的深灰，不另起一套变量。 */
-.md-shelf-grid button.md-sico {
-  background: none; border: 1px solid transparent; padding: 0;
-  font: inherit; cursor: pointer;
-}
-.md-shelf-grid button.md-sico:hover { border-color: #e3e6ea; }
-.md-shelf-grid button.md-sico:active { background: #f9fafb; }
+ * 基础体按钮已并入右侧工具箱，参数面板走覆盖层，配色沿用 .md-ov 的深灰。
+ */
 
 .md-prim { display: grid; gap: 11px; padding: 12px 14px; width: 100%; align-content: start; }
 .md-prim-tabs { display: flex; flex-wrap: wrap; gap: 5px; }
@@ -2277,7 +2221,6 @@ label.md-pb-tbtn:focus-visible { outline: 1px solid #b9d6f2; outline-offset: 1px
  * 这些类原来各自抄了一遍近似值（#252525 / #272727 / #282828 混用，
  * hover 只有一半有，disabled 只有少数有），统一到这里。 */
 .md-app .md-act,
-.md-app .md-chip,
 .md-app .md-tbtn,
 .md-app .md-cb-btn,
 .md-app .md-dock-mini,
@@ -2299,7 +2242,6 @@ label.md-pb-tbtn:focus-visible { outline: 1px solid #b9d6f2; outline-offset: 1px
   transition: var(--md-t);
 }
 .md-app .md-act:hover,
-.md-app .md-chip:hover,
 .md-app .md-tbtn:hover,
 .md-app .md-cb-btn:hover,
 .md-app .md-dock-mini:hover,
@@ -2319,7 +2261,6 @@ label.md-pb-tbtn:focus-visible { outline: 1px solid #b9d6f2; outline-offset: 1px
 }
 /* 按下：往下压一档，不位移（位移会让 1px 边框发虚） */
 .md-app .md-act:active:not(:disabled),
-.md-app .md-chip:active:not(:disabled),
 .md-app .md-tbtn:active:not(:disabled),
 .md-app .md-cb-btn:active:not(:disabled),
 .md-app .md-dock-mini:active:not(:disabled),
@@ -2338,7 +2279,6 @@ label.md-pb-tbtn:focus-visible { outline: 1px solid #b9d6f2; outline-offset: 1px
 
 /* 选中态（按钮型开关）：统一成同一个蓝，不再各写各的 */
 .md-app .md-act.on,
-.md-app .md-chip.on,
 .md-app button.md-vpi.on,
 .md-app .md-uv-tbtn.on {
   background: var(--md-on);
@@ -2359,12 +2299,11 @@ label.md-pb-tbtn:focus-visible { outline: 1px solid #b9d6f2; outline-offset: 1px
   background: var(--md-on-hi); border-color: var(--md-on-line);
 }
 
-/* ---------- 15.4 页签：四种（大纲 / 工具箱 / 属性 / 内容浏览器 / 工具架）合成一种 ----------
+/* ---------- 15.4 页签：四种（大纲 / 工具箱 / 属性 / 内容浏览器）合成一种 ----------
  * 以前"选中"这一件事有四种表现：灰胶囊、无边框文字、文件夹页签、白底按钮。
  * 现在统一为「透明的暗字 → 悬停微亮 → 选中为抬起的小块」。 */
 .md-app .md-otab,
-.md-app .md-dock-tab,
-.md-app .md-stab {
+.md-app .md-dock-tab {
   height: 18px; line-height: 17px;
   padding: 0 8px;
   border: 1px solid transparent;
@@ -2376,14 +2315,12 @@ label.md-pb-tbtn:focus-visible { outline: 1px solid #b9d6f2; outline-offset: 1px
   transition: var(--md-t);
 }
 .md-app .md-otab:hover,
-.md-app .md-dock-tab:hover,
-.md-app .md-stab:hover {
+.md-app .md-dock-tab:hover {
   background: rgba(255, 255, 255, .06);
   color: #2a2f36;
 }
 .md-app .md-otab.on,
-.md-app .md-dock-tab.on,
-.md-app .md-stab.on {
+.md-app .md-dock-tab.on {
   background: var(--md-ctrl);
   border-color: #e3e6ea; border-top-color: var(--md-edge-top);
   color: #1f2328; font-weight: 600;
@@ -2397,7 +2334,6 @@ label.md-pb-tbtn:focus-visible { outline: 1px solid #b9d6f2; outline-offset: 1px
   border-bottom: 1px solid var(--md-line-soft);
   padding: 0 6px;
 }
-.md-app .md-shelf-tabs { padding-left: 3px; }
 /* 属性编辑器的文件夹页签保留"贴住内容区"的造型，只换配色 */
 .md-app .md-ptabs { background: var(--md-panel); border-bottom: 1px solid var(--md-line); }
 .md-app .md-ptab {
@@ -2475,11 +2411,6 @@ label.md-pb-tbtn:focus-visible { outline: 1px solid #b9d6f2; outline-offset: 1px
   background: linear-gradient(180deg, #f9fafb 0%, #f6f7f9 100%);
   border-bottom: 1px solid var(--md-line);
 }
-.md-app .md-toolbar { background: #f6f7f9; }
-.md-app .md-shelf {
-  background: linear-gradient(180deg, #f9fafb 0%, #f6f7f9 100%);
-  border-bottom: 1px solid var(--md-line);
-}
 /* 菜单项：文字按钮不该有边框感的 hover，只给底 */
 .md-app .md-mitem {
   border-radius: var(--md-r);
@@ -2503,24 +2434,6 @@ label.md-pb-tbtn:focus-visible { outline: 1px solid #b9d6f2; outline-offset: 1px
 .md-app .md-mi { border-radius: var(--md-r); transition: var(--md-t); }
 .md-app .md-mi:hover:not(.off) { background: var(--md-on); }
 .md-app .md-msep { background: #f6f7f9; margin: 5px 8px; }
-/* 工具条里的只读标签（对齐 / 单位）压暗，别和按钮抢 */
-.md-app .md-tbst { color: #8a9098; font-size: 9.5px; }
-/* 工具架图标：文本字形（▣ ◉ ▤…）和 SVG 图标混排，
- * 14px 的字形在 17px 的 SVG 旁边明显偏小 → 统一到 16px 并居中 */
-.md-app .md-sico {
-  width: 26px; height: 28px;
-  font-size: 16px;
-  border-radius: var(--md-r);
-  transition: var(--md-t);
-}
-.md-app .md-sico svg { width: 18px; height: 18px; }
-.md-app .md-sico { opacity: .92; }
-.md-app .md-sico:hover { background: var(--md-raise-hi); border-color: #e3e6ea; opacity: 1; }
-/* 工具架分组分隔线：二十多个图标连成一条，找"UV 在哪"要靠数 */
-.md-app .md-sico-sep {
-  flex: 0 0 1px; width: 1px; height: 18px; margin: 0 4px;
-  background: #f3f5f7; box-shadow: 1px 0 0 rgba(255, 255, 255, .05);
-}
 /* 左侧竖工具条 */
 .md-app .md-tool {
   border-radius: var(--md-r);
@@ -3266,23 +3179,19 @@ label.md-pb-tbtn:focus-visible { outline: 1px solid #b9d6f2; outline-offset: 1px
 
 
 /* ---------- 19. 「长得像页签但点不动」的占位 ----------
- * 工具架的「曲线 / 曲面 / 动画 …」和大纲的「隐藏 / 帮助」都是 <span>（还没接入），
+ * 大纲的「隐藏 / 帮助」都是 <span>（还没接入），
  * 但按页签样式画出来之后，鼠标移上去会亮、指针还是小手 —— 用户点一下没反应，
  * 只会认为"这东西坏了"。这里按标签把交互反馈去掉：能点的一律是 <button>。 */
-.md-app span.md-otab,
-.md-app span.md-stab {
+.md-app span.md-otab {
   cursor: default;
   opacity: .78;
 }
-.md-app span.md-otab:hover,
-.md-app span.md-stab:hover {
+.md-app span.md-otab:hover {
   background: transparent;
   color: var(--md-mute);
 }
-.md-app span.md-otab.on,
-.md-app span.md-stab.on { opacity: 1; }
-.md-app span.md-otab.on:hover,
-.md-app span.md-stab.on:hover {
+.md-app span.md-otab.on { opacity: 1; }
+.md-app span.md-otab.on:hover {
   background: var(--md-ctrl);
   color: #1f2328;
 }
@@ -3301,12 +3210,8 @@ label.md-pb-tbtn:focus-visible { outline: 1px solid #b9d6f2; outline-offset: 1px
   width: 10px; flex: 0 0 10px;
   font-style: normal; font-size: 10px; color: #c77500;
 }
-/* 工具架页签切页后，隐藏的图标不能继续占位 */
+/* 面板折叠 / 页签切换后，隐藏的元素不能继续占位 */
 .md-app [hidden] { display: none !important; }
-.md-shelf-note {
-  display: inline-flex; align-items: center;
-  padding: 0 8px; font-size: 10px; color: #6a7488; white-space: nowrap;
-}
 /* 工具条上的选择工具改成真按钮后，去掉浏览器默认底色 */
 .md-app button.md-ico {
   background: transparent; border: 1px solid transparent;
@@ -3314,9 +3219,6 @@ label.md-pb-tbtn:focus-visible { outline: 1px solid #b9d6f2; outline-offset: 1px
 }
 .md-app button.md-ico:hover { background: var(--md-raise-hi); color: #1f2328; }
 .md-app button.md-ico.on { color: #c77500; }
-/* 尚未接入的货架图标：可点（给出台阶说明），但不要像可用工具那样亮 */
-.md-app button.md-sico { background: transparent; font: inherit; padding: 0; cursor: pointer; }
-.md-app button.md-sico[data-md-todo]:hover { opacity: .75; }
 .md-app { position: relative; }
 
 
@@ -3353,13 +3255,7 @@ label.md-pb-tbtn:focus-visible { outline: 1px solid #b9d6f2; outline-offset: 1px
 .md-app .md-ver { border-color: #d9dde3; color: #8a9098; background: #ffffff; }
 
 /* ---------- 20.2 状态行 / 工具按钮 ---------- */
-.md-app .md-toolbar {
-  background: #fbfbfc;
-  border-bottom: 1px solid #e3e6ea;
-  box-shadow: none;
-}
 .md-app .md-sep { background: #e3e6ea; box-shadow: none; }
-.md-app .md-chip,
 .md-app .md-act {
   height: 21px;
   border: 1px solid #d9dde3;
@@ -3369,9 +3265,7 @@ label.md-pb-tbtn:focus-visible { outline: 1px solid #b9d6f2; outline-offset: 1px
   color: #3b4147;
   box-shadow: 0 1px 1px rgba(28, 38, 60, .04);
 }
-.md-app .md-chip:hover,
 .md-app .md-act:hover { background: #f7f8fa; border-color: #c9d0d9; color: #1f2328; }
-.md-app .md-chip.on,
 .md-app .md-act.on {
   background: var(--md-on);
   border-color: var(--md-on-line);
@@ -3387,40 +3281,6 @@ label.md-pb-tbtn:focus-visible { outline: 1px solid #b9d6f2; outline-offset: 1px
 }
 .md-app .md-act.primary:hover { background: #f39b12; }
 .md-app .md-act:disabled { background: #f7f8fa; color: #a6adb6; box-shadow: none; }
-.md-app .md-tbst { color: #8a9098; }
-
-/* ---------- 20.3 工具架 ---------- */
-.md-app .md-shelf {
-  background: linear-gradient(180deg, #fbfbfc 0%, #f7f8fa 100%);
-  border-bottom: 1px solid #e3e6ea;
-  box-shadow: none;
-}
-.md-app .md-stab { border-radius: 4px; color: #6a7488; }
-.md-app .md-stab:hover { background: #f1f2f4; color: #2a2f36; }
-.md-app .md-stab.on {
-  background: #ffffff;
-  border-color: #d9dde3;
-  border-top-color: #ffffff;
-  color: #1f2328;
-  box-shadow: 0 1px 2px rgba(28, 38, 60, .08);
-}
-.md-app .md-sico {
-  color: var(--c, #5a6068);
-  opacity: 1;
-  width: 26px;
-  height: 28px;
-  border: 1px solid #eceef2;
-  border-radius: 4px;
-  background: #ffffff;
-}
-.md-app .md-sico svg { filter: saturate(1.35) brightness(.76); }
-.md-app .md-sico:hover {
-  background: #ffffff;
-  border-color: #7db3e6;
-  box-shadow: 0 2px 6px rgba(28, 38, 60, .10);
-}
-.md-app .md-sico:hover svg { filter: saturate(1.45) brightness(.7); }
-.md-app .md-shelf-note { color: #8a9098; }
 
 /* ---------- 20.4 左侧工具条 ---------- */
 .md-app .md-strip { background: #fbfbfc; border-right: 1px solid #e3e6ea; }
@@ -4251,11 +4111,9 @@ label.md-pb-tbtn:focus-visible { outline: 1px solid #b9d6f2; outline-offset: 1px
 /* 22.3 右侧标题：标题跟随模式，属性开关是次要页签 */
 
 /* 22.4 绘制模式的显隐：建模专用区域整块收起（DOM 保留，状态不动） */
-.md-app[data-md-editor="paint"] .md-shelf,
 .md-app[data-md-editor="paint"] .md-strip,
 .md-app[data-md-editor="paint"] .md-outline,
-.md-app[data-md-editor="paint"] .md-dock,
-.md-app[data-md-editor="paint"] .md-tb-left { display: none; }
+.md-app[data-md-editor="paint"] .md-dock { display: none; }
 
 /* 22.5 绘制模式左侧工具条：图标 + 名称 + 快捷键竖向排列，选中态用主色实心块，
  * 与右侧参数面板形成「左边选工具、右边调参数」的图像编辑器习惯。
@@ -4302,8 +4160,7 @@ label.md-pb-tbtn:focus-visible { outline: 1px solid #b9d6f2; outline-offset: 1px
   box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .55);
 }
 
-/* 绘制模式：顶栏只留文档动作（新建 / 打开 / 保存 / 撤销 / 重做） */
-.md-app[data-md-editor="paint"] .md-toolbar { background: #fbfbfc; }
+/* 绘制模式：文档动作与建模共用菜单，这里不再有独立的顶栏 */
 
 /* ---------- 24. 建模左侧工具条：与绘画工具条同一套外观 ----------
  * 图标 + 名称 + 快捷键竖向排列，宽度与 .md-paintrail 对齐，
@@ -5161,15 +5018,6 @@ label.md-pb-tbtn:focus-visible { outline: 1px solid #b9d6f2; outline-offset: 1px
 }
 .md-app .md-menu-brand b { color: #17202a; font-size: 12px; letter-spacing: 0; }
 .md-app .md-mitem { height: 20px; padding: 0 8px; }
-.md-app .md-toolbar {
-  flex: 0 0 30px; height: 30px;
-  background: #fafbfc;
-  border-bottom: 1px solid #e1e5ea;
-}
-.md-app .md-shelf {
-  background: linear-gradient(180deg, #ffffff 0%, #f7f9fb 100%);
-  border-bottom: 1px solid #e1e5ea;
-}
 /* 绘制模式那条笔刷条跟随 chrome，不再是一块孤立深灰 */
 .md-app .md-paintbar {
   background: linear-gradient(180deg, #ffffff 0%, #fafbfc 100%);
@@ -5195,15 +5043,13 @@ label.md-pb-tbtn:focus-visible { outline: 1px solid #b9d6f2; outline-offset: 1px
   box-shadow: 0 1px 3px rgba(28, 60, 100, .20), inset 0 1px 0 rgba(255, 255, 255, .18);
 }
 
-/* ---------- 26.4 工具架 / 图标按钮：悬停浮起 1px 投影 ---------- */
-.md-app .md-sico,
+/* ---------- 26.4 图标按钮：悬停浮起 1px 投影 ---------- */
 .md-app .md-smic,
 .md-app .md-mode,
 .md-app .md-vpi {
   transition: background-color .14s ease, border-color .14s ease,
               color .14s ease, box-shadow .14s ease;
 }
-.md-app .md-sico:hover,
 .md-app .md-smic:hover,
 .md-app .md-mode:hover,
 .md-app .md-vpi:hover { box-shadow: var(--md-shadow-1); }
@@ -5211,11 +5057,9 @@ label.md-pb-tbtn:focus-visible { outline: 1px solid #b9d6f2; outline-offset: 1px
 
 /* ---------- 26.5 页签：选中项统一为"抬起的白卡" ---------- */
 .md-app .md-otab,
-.md-app .md-dock-tab,
-.md-app .md-stab { border-radius: 5px; }
+.md-app .md-dock-tab { border-radius: 5px; }
 .md-app .md-otab.on,
-.md-app .md-dock-tab.on,
-.md-app .md-stab.on { box-shadow: var(--md-shadow-1); }
+.md-app .md-dock-tab.on { box-shadow: var(--md-shadow-1); }
 /* 绘制工具箱页签的下划线用主色：橙色留给"主操作"，选中态一律蓝 */
 .md-app .md-paint-tab { line-height: 29px; }
 .md-app .md-paint-tab.on { border-bottom-color: var(--md-on); }
@@ -5236,8 +5080,99 @@ label.md-pb-tbtn:focus-visible { outline: 1px solid #b9d6f2; outline-offset: 1px
 .md-app .md-paint-prev { box-shadow: var(--md-shadow-1); }
 .md-app .md-cb-card:hover { box-shadow: var(--md-shadow-2); }
 
+/* ---------- 27. 骨架 / 权重编辑器（骨架页、权重页） ---------- */
+.md-app .md-rig-meta {
+  margin: 2px 0 6px; color: #667085; font-size: 11px; line-height: 1.5;
+}
+.md-app .md-rig-meta b { color: #344054; font-weight: 600; }
+.md-app .md-rig-tree {
+  max-height: 210px; overflow: auto; padding: 4px; border: 1px solid #e1e5ea;
+  border-radius: 6px; background: #fbfcfd;
+}
+.md-app .md-rig-j {
+  display: flex; align-items: center; gap: 6px; width: 100%; height: 24px;
+  padding: 0 6px; border: 0; border-radius: 4px; background: transparent;
+  color: #344054; font-size: 11px; text-align: left; cursor: pointer;
+}
+.md-app .md-rig-j:hover { background: #eef2f7; }
+.md-app .md-rig-j.on { background: #e6f0fd; color: #1859b8; }
+.md-app .md-rig-dot {
+  width: 6px; height: 6px; border-radius: 50%; background: #c9a86a; flex: none;
+}
+.md-app .md-rig-j.on .md-rig-dot { background: #2f7de1; }
+.md-app .md-rig-j span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.md-app .md-rig-j em {
+  margin-left: auto; color: #98a2b3; font-style: normal; font-size: 10px; flex: none;
+}
+.md-app .md-rig-ops { display: flex; gap: 6px; margin: 6px 0; }
+.md-app .md-rig-grid {
+  display: grid; grid-template-columns: 32px repeat(3, minmax(0, 1fr));
+  gap: 4px 6px; align-items: center; margin: 4px 0 6px;
+}
+.md-app .md-rig-grid > span { color: #667085; font-size: 11px; }
+.md-app .md-rig-num {
+  width: 100%; height: 24px; padding: 0 6px; border: 1px solid #dfe3e8;
+  border-radius: 5px; background: #fff; color: #344054; font-size: 11px;
+}
+.md-app .md-rig-num:focus { border-color: #2f7de1; outline: none; }
+.md-app .md-wbone-list {
+  display: flex; flex-wrap: wrap; gap: 4px; max-height: 168px; overflow: auto;
+  padding: 4px; border: 1px solid #e1e5ea; border-radius: 6px; background: #fbfcfd;
+}
+.md-app .md-wbone {
+  display: inline-flex; align-items: center; gap: 5px; height: 22px; padding: 0 8px;
+  border: 1px solid #e1e5ea; border-radius: 11px; background: #fff; color: #475467;
+  font-size: 11px; cursor: pointer; max-width: 100%;
+}
+.md-app .md-wbone i {
+  width: 6px; height: 6px; border-radius: 50%; background: #b8c0cc; flex: none;
+}
+.md-app .md-wbone span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.md-app .md-wbone:hover { border-color: #c9d6e6; }
+.md-app .md-wbone.on { border-color: #2f7de1; background: #e6f0fd; color: #1859b8; }
+.md-app .md-wbone.on i { background: #2f7de1; }
+.md-app .md-wcard {
+  margin-top: 8px; padding: 8px; border: 1px solid #e6e9ee; border-radius: 8px;
+  background: #fcfdfe;
+}
+.md-app .md-wcard-h {
+  display: flex; align-items: baseline; gap: 8px; margin-bottom: 6px;
+  color: #344054; font-size: 11px; font-weight: 600;
+}
+.md-app .md-wcard-h em { margin-left: auto; color: #98a2b3; font-style: normal; font-weight: 400; font-size: 10px; }
+.md-app .md-wrow { display: flex; gap: 6px; margin: 6px 0; }
+.md-app .md-wrow > .md-wide { flex: 1; }
+.md-app .md-wsl {
+  display: flex; align-items: center; gap: 6px; margin: 4px 0; color: #667085; font-size: 11px;
+}
+.md-app .md-wsl > span { width: 46px; flex: none; }
+.md-app .md-wsl > input[type="range"] { flex: 1; min-width: 0; }
+.md-app .md-wsl > em { width: 42px; flex: none; text-align: right; color: #344054; font-style: normal; }
+.md-app .md-wck {
+  display: inline-flex; align-items: center; gap: 5px; margin: 2px 0 4px;
+  color: #475467; font-size: 11px; cursor: pointer;
+}
+.md-app .md-wl-row {
+  display: flex; align-items: center; gap: 6px; min-height: 26px;
+  padding: 2px 0; border-top: 1px dashed #eceff3;
+}
+.md-app .md-wl-row:first-child { border-top: 0; }
+.md-app .md-wl-eye {
+  width: 20px; height: 20px; flex: none; border: 1px solid #dfe3e8; border-radius: 5px;
+  background: #fff; color: #98a2b3; font-size: 11px; line-height: 1; cursor: pointer;
+}
+.md-app .md-wl-eye.on { color: #1f9d55; border-color: #b7e2c8; background: #effaf3; }
+.md-app .md-wl-nm { display: flex; flex-direction: column; min-width: 78px; max-width: 46%; }
+.md-app .md-wl-nm b { color: #344054; font-size: 11px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.md-app .md-wl-nm em { color: #98a2b3; font-size: 9px; font-style: normal; }
+.md-app .md-wl-op { flex: 1; min-width: 40px; }
+.md-app .md-wl-x {
+  width: 20px; height: 20px; flex: none; border: 0; border-radius: 5px;
+  background: transparent; color: #98a2b3; font-size: 11px; cursor: pointer;
+}
+.md-app .md-wl-x:hover { background: #fdeceb; color: #d64545; }
+
 /* ---------- 26.7 按钮 / 顶栏小控件：统一过渡与按下高光 ---------- */
-.md-app .md-chip,
 .md-app .md-act,
 .md-app .md-tbtn,
 .md-app .md-op,
@@ -5248,7 +5183,6 @@ label.md-pb-tbtn:focus-visible { outline: 1px solid #b9d6f2; outline-offset: 1px
   transition: background-color .14s ease, border-color .14s ease,
               color .14s ease, box-shadow .14s ease;
 }
-.md-app .md-chip.on,
 .md-app .md-act.on,
 .md-app .md-op.on,
 .md-app button.md-vpi.on {
@@ -5456,3 +5390,215 @@ label.md-pb-tbtn:focus-visible { outline: 1px solid #b9d6f2; outline-offset: 1px
 .md-app .md-gen-conn.ok .md-gen-dot { background: #34a853; }
 .md-app .md-gen-conn.warn { border-color: #f0e2c2; background: #fdf9ef; color: #8a6a1f; }
 .md-app .md-gen-conn.warn .md-gen-dot { background: #e0a825; }
+
+/* ---------- 28. 文件拖放遮罩：整窗接收模型文件 ---------- */
+.md-app .md-file-drop {
+  position: absolute; inset: 0; z-index: 80;
+  display: flex; align-items: center; justify-content: center;
+  background: rgba(43, 124, 211, .10);
+  border: 2px dashed #2b7cd3; border-radius: 6px;
+  pointer-events: none;
+}
+.md-app .md-file-drop[hidden] { display: none; }
+.md-app .md-file-drop-card {
+  display: flex; flex-direction: column; align-items: center; gap: 4px;
+  padding: 16px 26px; border-radius: 8px;
+  background: rgba(255, 255, 255, .96); border: 1px solid #cfe0f3;
+  box-shadow: 0 10px 30px rgba(31, 35, 40, .18);
+  color: #1f2328;
+}
+.md-app .md-file-drop-card b { font-size: 13px; font-weight: 600; }
+.md-app .md-file-drop-card span { font-size: 10.5px; color: #5a6068; }
+
+/* ============================================================
+ * 29. 大纲视图改版（Unreal Outliner 式）
+ * 搜索 + 类别筛选 → 列头（名称 / 类型 / 面数）→ 树 → 底部选择条。
+ * 行是 div（行内还有可见性 / 折叠两颗小按钮），所以选中 / 悬停
+ * 用普通类选择器，不依赖 :enabled。
+ * ============================================================ */
+.md-app .md-outline { flex-basis: 232px; }
+.md-app .md-ol-head { gap: 6px; }
+.md-app .md-ol-title { font-size: 11px; letter-spacing: .02em; }
+
+/* 搜索行：输入框 + 「＋ 组件」 */
+.md-app .md-ol-toolbar {
+  flex: 0 0 auto; display: flex; align-items: center; gap: 5px;
+  padding: 5px 6px; border-bottom: 1px solid var(--md-line-soft);
+}
+.md-app .md-ol-toolbar .md-osearch {
+  position: relative; flex: 1 1 auto; min-width: 0;
+  display: flex; align-items: center; padding: 0; border: 0;
+}
+.md-app .md-osearch-i {
+  position: absolute; left: 6px; top: 50%; transform: translateY(-50%);
+  font-size: 11px; line-height: 1; color: #8d96a1; pointer-events: none;
+}
+.md-app .md-ol-toolbar .md-osearch input {
+  width: 100%; height: 22px; padding: 0 20px 0 20px;
+  border: 1px solid #d8dde3; border-radius: 3px; background: #fff;
+  font: inherit; font-size: 10.5px; color: #1f2328; outline: none;
+}
+.md-app .md-ol-toolbar .md-osearch input:focus { border-color: #7db3e6; box-shadow: 0 0 0 2px rgba(43,124,211,.12); }
+/* 原生 search 的清空叉会和我们自己的「×」重复，关掉 */
+.md-app .md-ol-toolbar .md-osearch input::-webkit-search-cancel-button { -webkit-appearance: none; appearance: none; }
+.md-app .md-osearch-x {
+  position: absolute; right: 3px; top: 50%; transform: translateY(-50%);
+  width: 15px; height: 15px; padding: 0; border: 0; border-radius: 2px;
+  background: transparent; color: #8d96a1; font: inherit; font-size: 12px;
+  line-height: 1; cursor: pointer; display: none;
+}
+.md-app .md-osearch.has-q .md-osearch-x { display: block; }
+.md-app .md-osearch-x:hover { background: #eef1f4; color: #2a2f36; }
+.md-app .md-ol-toolbar .md-otab-add {
+  flex: 0 0 auto; height: 22px; padding: 0 7px; border: 1px solid #d8dde3;
+  border-radius: 3px; background: #fff; color: #3b4147; font: inherit;
+  font-size: 10.5px; cursor: pointer; white-space: nowrap;
+}
+.md-app .md-ol-toolbar .md-otab-add:hover { background: #eaf2fb; border-color: #b7d2ee; }
+
+/* 页签行：全部 / 隐藏 / 关卡 / 帮助 */
+.md-app .md-ol-tabs {
+  flex: 0 0 25px; height: 25px; display: flex; align-items: center; gap: 2px;
+  padding: 0 6px; background: #fbfbfc; border-bottom: 1px solid var(--md-line-soft);
+}
+.md-app .md-ol-tabs .md-otab {
+  flex: 0 0 auto; height: 19px; padding: 0 7px; border: 1px solid transparent;
+  border-radius: 3px; background: transparent; color: #5a616b; font: inherit;
+  font-size: 10px; cursor: pointer;
+}
+.md-app .md-ol-tabs .md-otab:hover { background: #eef1f4; color: #2a2f36; }
+.md-app .md-ol-tabs .md-otab.on {
+  background: #fff; border-color: #d8dde3; color: #1f2328; font-weight: 600;
+  box-shadow: 0 1px 0 rgba(31,35,40,.04);
+}
+
+/* 类别筛选 chips */
+.md-app .md-ol-filters {
+  flex: 0 0 auto; display: flex; flex-wrap: wrap; gap: 4px;
+  padding: 6px; border-bottom: 1px solid var(--md-line-soft);
+}
+.md-app .md-ol-filters[hidden], .md-app .md-ol-cols[hidden] { display: none; }
+.md-app .md-ol-chip {
+  display: inline-flex; align-items: center; gap: 3px;
+  height: 18px; padding: 0 7px; border: 1px solid #dde1e6; border-radius: 9px;
+  background: #fff; color: #5a616b; font: inherit; font-size: 9.5px; cursor: pointer;
+}
+.md-app .md-ol-chip b { font-size: 9px; font-weight: 600; color: #8d96a1; }
+.md-app .md-ol-chip:hover { border-color: #b9c3cf; color: #1f2328; }
+.md-app .md-ol-chip.on {
+  background: rgba(43,124,211,.1); border-color: #9fc4ee; color: #1d5fa5;
+}
+.md-app .md-ol-chip.on b { color: #1d5fa5; }
+
+/* 列头：与行内列宽对齐（名称前留出 折叠 + 眼睛 + 图标 的位置） */
+.md-app .md-ol-cols {
+  flex: 0 0 19px; display: flex; align-items: center; height: 19px;
+  padding: 0 6px 0 51px; background: #f6f7f9; border-bottom: 1px solid var(--md-line-soft);
+  font-size: 9px; color: #8d96a1; user-select: none;
+}
+.md-app .md-ol-cols .md-ol-c-name { flex: 1 1 auto; min-width: 0; }
+.md-app .md-ol-cols .md-ol-c-type { flex: 0 0 38px; width: 38px; }
+.md-app .md-ol-cols .md-ol-c-faces { flex: 0 0 44px; width: 44px; text-align: right; }
+
+/* 树：纵向 flex，底部选择条贴底 */
+.md-app .md-tree { display: flex; flex-direction: column; padding: 2px 4px 0; }
+.md-app .md-tree > .md-part-row { flex: 0 0 auto; }
+.md-app .md-tree .md-part-row {
+  height: 21px; gap: 4px; padding-left: calc(4px + var(--md-dep, 0) * 13px); padding-right: 6px;
+  border-radius: 3px;
+}
+.md-app .md-tree .md-part-row:hover { background: #eef1f4; }
+.md-app .md-tree .md-part-row.sel,
+.md-app .md-tree .md-part-row.sel:hover { background: var(--md-on); border-color: var(--md-on-line); }
+.md-app .md-ocaret-w {
+  flex: 0 0 12px; width: 12px; height: 14px;
+  display: flex; align-items: center; justify-content: center;
+}
+.md-app .md-ocaret {
+  width: 12px; height: 12px; padding: 0; border: 0; border-radius: 2px;
+  background: transparent; color: #8d96a1; cursor: pointer;
+  display: flex; align-items: center; justify-content: center;
+}
+.md-app .md-ocaret:hover { background: rgba(31,35,40,.08); color: #2a2f36; }
+.md-app .md-ocaret svg { transition: transform .12s ease; }
+.md-app .md-ocaret.closed svg { transform: rotate(-90deg); }
+.md-app .md-oe-w { flex: 0 0 14px; width: 14px; }
+.md-app .md-oe {
+  flex: 0 0 14px; width: 14px; height: 14px; padding: 0; border: 0; border-radius: 2px;
+  background: transparent; color: #7f8894; cursor: pointer;
+  display: flex; align-items: center; justify-content: center;
+}
+.md-app .md-oe:hover { background: rgba(31,35,40,.08); color: #2a2f36; }
+.md-app .md-part-row.off .md-oe { color: #b4bac2; }
+.md-app .md-tree .md-part-id { font-size: 10.5px; }
+.md-app .md-tree .md-part-shape { flex: 0 0 38px; width: 38px; font-size: 9px; color: #8d96a1; }
+.md-app .md-tree .md-part-row em {
+  flex: 0 0 44px; width: 44px; text-align: right; font-size: 9px; color: #8d96a1;
+}
+.md-app .md-part-row.isgroup .md-part-id { font-weight: 600; color: #333a42; }
+.md-gicon {
+  position: relative; width: 10px; height: 8px; border-radius: 1px;
+  background: linear-gradient(180deg, #cfd4da 0%, #b9bfc7 100%);
+  box-shadow: inset 0 0 0 1px rgba(0,0,0,.2);
+}
+.md-gicon::before {
+  content: ''; position: absolute; left: 0; top: -2px; width: 5px; height: 3px;
+  border-radius: 1px 1px 0 0; background: #c6cbd2;
+}
+
+/* 行内改名输入框 */
+.md-app .md-orename {
+  flex: 1 1 auto; min-width: 0; height: 17px; padding: 0 4px;
+  border: 1px solid #7db3e6; border-radius: 2px; background: #fff;
+  font: inherit; font-size: 10.5px; color: #1f2328; outline: none;
+  box-shadow: 0 0 0 2px rgba(43,124,211,.15);
+}
+
+/* 底部选择条（sticky 在列表底部） */
+.md-app .md-ol-foot {
+  margin-top: auto; position: sticky; bottom: 0; z-index: 2;
+  display: flex; align-items: center; gap: 4px;
+  padding: 5px 6px; border-top: 1px solid #e3e6ea; background: rgba(251,251,252,.97);
+  backdrop-filter: blur(2px);
+}
+.md-app .md-ol-selinfo {
+  flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-size: 9.5px; color: #6a7488;
+}
+.md-app .md-ol-selinfo b { color: #1f2328; font-weight: 600; }
+.md-app .md-oselops { display: flex; align-items: center; gap: 3px; margin: 0; }
+.md-app .md-ol-fbtn {
+  height: 19px; padding: 0 6px; border: 1px solid #d8dde3; border-radius: 3px;
+  background: #fff; color: #4a515b; font: inherit; font-size: 9.5px;
+  cursor: pointer; white-space: nowrap;
+}
+.md-app .md-ol-fbtn:hover:not(:disabled) { background: #eaf2fb; border-color: #b7d2ee; color: #1d5fa5; }
+.md-app .md-ol-fbtn:disabled { opacity: .45; cursor: default; }
+.md-app .md-ol-fbtn.primary {
+  border-color: #9fc4ee; background: rgba(43,124,211,.1); color: #1d5fa5; font-weight: 600;
+}
+.md-app .md-ol-fbtn.primary:hover:not(:disabled) { background: rgba(43,124,211,.16); }
+
+/* 轻量文本输入（替代 window.prompt：Electron 不支持 prompt） */
+.md-app .md-asktext {
+  position: absolute; z-index: 60; width: 224px; padding: 10px 11px;
+  background: #fff; border: 1px solid #cfe0f3; border-radius: 6px;
+  box-shadow: 0 12px 32px rgba(31,35,40,.2);
+}
+.md-app .md-asktext .md-mtitle {
+  margin: 0 0 7px; font-size: 11px; font-weight: 600; color: #2a2f36;
+}
+.md-app .md-asktext-i {
+  width: 100%; height: 24px; padding: 0 7px; border: 1px solid #d8dde3;
+  border-radius: 3px; background: #fff; font: inherit; font-size: 11px;
+  color: #1f2328; outline: none;
+}
+.md-app .md-asktext-i:focus { border-color: #7db3e6; box-shadow: 0 0 0 2px rgba(43,124,211,.12); }
+.md-app .md-asktext-ops { display: flex; justify-content: flex-end; gap: 5px; margin-top: 9px; }
+.md-app .md-asktext-b {
+  height: 22px; padding: 0 10px; border: 1px solid #d8dde3; border-radius: 3px;
+  background: #fff; color: #3b4147; font: inherit; font-size: 10.5px; cursor: pointer;
+}
+.md-app .md-asktext-b:hover { background: #eef1f4; }
+.md-app .md-asktext-b.primary { border-color: #9fc4ee; background: rgba(43,124,211,.1); color: #1d5fa5; font-weight: 600; }
+.md-app .md-asktext-b.primary:hover { background: rgba(43,124,211,.16); }

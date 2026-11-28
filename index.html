@@ -1359,6 +1359,11 @@
 <!-- 材质槽服务：槽 id / 去重 / faceSlots 重排的唯一 owner，必须先于场景文档 -->
 <script src="js/md-material-slots.js"></script>
 <script src="js/seed-model-scene.js"></script>
+<!-- 权重栈（skinStacks）：蒙皮的上游配方（base / transfer / addBones / mask），
+     求值后烘焙回 doc.skins。只依赖 seed-model-scene 的打包/解包，纯数据层。 -->
+<script src="js/seed-skin-stack.js"></script>
+<!-- 骨骼编辑（P0）：关节增删 / 改父级 / 静止变换 / skinIndex 重映射 / 权重画笔（纯数据）。 -->
+<script src="js/seed-rig-edit.js"></script>
 <script src="js/seed-selection.js"></script>
 <script src="js/seed-commands.js"></script>
 <script src="js/seed-tools.js"></script>

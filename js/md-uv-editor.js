@@ -781,7 +781,12 @@
       var w = Math.abs(b[0] - a[0]), h = Math.abs(b[1] - a[1]);
       if (w < 2 || h < 2) return;
       function draw(img) {
-        if (!img || !img.naturalWidth) return;
+        /* 底图可能是 <img>（模型贴图），也可能是 MIX 合成出来的 <canvas>。
+         * canvas 没有 naturalWidth，只认它会让「有图层栈的槽」画不出底图 ——
+         * 徽标显示「合成（1 层）」但画布一片空白，正是这个原因。 */
+        if (!img) return;
+        var iw = img.naturalWidth || img.width, ih = img.naturalHeight || img.height;
+        if (!iw || !ih) return;
         ctx.save();
         ctx.globalAlpha = 0.85;
         ctx.imageSmoothingEnabled = true;

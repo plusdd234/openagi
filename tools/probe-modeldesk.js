@@ -353,7 +353,7 @@ const info = (name, extra) => console.log(' ·· ' + name + (extra ? ' · ' + ex
       placeholderSpans: placeholder.length,
       placeholderSample: placeholder.slice(0, 8).map(s => (s.getAttribute('title') || '').trim()),
       inputs: q('input').map(i => i.id || i.dataset.mdGlobal || ''),
-      region: ['md-menu', 'md-toolbar', 'md-shelf', 'md-strip', 'md-outline', 'md-stage', 'md-right', 'md-dock', 'md-cmdrow'].map(c => ({
+      region: ['md-menu', 'md-strip', 'md-outline', 'md-stage', 'md-right', 'md-dock', 'md-cmdrow'].map(c => ({
         c, n: host.querySelectorAll('.' + c).length, h: (host.querySelector('.' + c) || {}).clientHeight || 0
       }))
     };
@@ -365,7 +365,7 @@ const info = (name, extra) => console.log(' ·· ' + name + (extra ? ' · ' + ex
   info('占位样例', inv.placeholderSample.join(' ; '));
   info('输入框', inv.inputs.join(','));
   info('区域高度', inv.region.map(r => r.c + ':' + r.h).join(' '));
-  check(inv.region.every(r => r.n === 1), '八大区域各存在一份', '');
+  check(inv.region.every(r => r.n === 1), '七大区域各存在一份', '');
 
   /* 4. 着色模式（实体 / 平涂 / 法线 / UV 岛）+ 独立「线框」叠加 */
   const shade = await page.evaluate(async () => {
@@ -1313,6 +1313,30 @@ const info = (name, extra) => console.log(' ·· ' + name + (extra ? ' · ' + ex
   check(osMulti.n === 2 && !osMulti.disabled && /2/.test(osMulti.txt) && osMulti.hasSave,
     '大纲 Ctrl 点按多选两个对象，选择条显示所选项数并可保存场景', JSON.stringify(osMulti));
 
+  /* 大纲类别筛选（新 UI）：网格只留对象行、视图只留内置行、全部还原。
+   * 只改显示，不动选择集。 */
+  const catPick = async (cat) => {
+    await page.click('#mdOutlineFilters [data-md-ocat="' + cat + '"]');
+    await page.waitForTimeout(120);
+    return page.evaluate(() => {
+      const list = document.getElementById('mdOutlineList');
+      const on = document.querySelector('#mdOutlineFilters .md-ol-chip.on');
+      return {
+        on: on ? on.dataset.mdOcat : '',
+        rows: list.querySelectorAll('.md-part-row[data-md-node]').length,
+        fake: list.querySelectorAll('.md-part-row.fake').length
+      };
+    });
+  };
+  const catMesh = await catPick('mesh');
+  const catView = await catPick('view');
+  const catAll = await catPick('all');
+  check(catMesh.on === 'mesh' && catMesh.fake === 0 && catMesh.rows === 2 &&
+    catView.on === 'view' && catView.rows === 0 && catView.fake === 6 &&
+    catAll.rows === 2 && catAll.fake === 6,
+    '大纲类别筛选：网格只留对象、视图只留内置视图 / 集、全部还原',
+    JSON.stringify({ catMesh, catView, catAll }));
+
   const selExp = await page.evaluate(async () => {
     const G = window.SeedGLB, S = window.SeedModel.Scene;
     const ids = window.modelDesk.getDocument().selection.nodeIds.slice();
@@ -1344,9 +1368,27 @@ const info = (name, extra) => console.log(' ·· ' + name + (extra ? ' · ' + ex
     '导出所选不污染整场景导出（allowlist 用后复位）',
     JSON.stringify({ one: selExp.oneMeshes, sel: selExp.selMeshes, full: selExp.fullMeshes }));
 
-  /* 右键第一行：菜单弹出 → 重命名（prompt 自动 accept） */
+  /* 大纲行内「眼睛」按钮：隐藏 → 行变 .off，再点一次恢复可见 */
+  const eyeId = osIds[0];
+  await page.click('#mdOutlineList .md-oe[data-md-oe="' + eyeId + '"]');
+  await page.waitForTimeout(180);
+  const eyeOff = await page.evaluate(function (id) {
+    const n = window.modelDesk.getDocument().nodes.filter(function (x) { return x.id === id; })[0] || {};
+    const row = document.querySelector('#mdOutlineList .md-part-row[data-md-node="' + id + '"]');
+    return { v: n.visible !== false, off: !!(row && row.classList.contains('off')) };
+  }, eyeId);
+  await page.click('#mdOutlineList .md-oe[data-md-oe="' + eyeId + '"]');
+  await page.waitForTimeout(180);
+  const eyeOn = await page.evaluate(function (id) {
+    const n = window.modelDesk.getDocument().nodes.filter(function (x) { return x.id === id; })[0] || {};
+    return n.visible !== false;
+  }, eyeId);
+  check(eyeOff.v === false && eyeOff.off && eyeOn === true,
+    '大纲行内眼睛按钮切换可见性（行状态同步，再点恢复）', JSON.stringify({ off: eyeOff, on: eyeOn }));
+
+  /* 右键第一行：菜单弹出 → 重命名（行内编辑，不再依赖 window.prompt。
+   * Electron 没有 prompt，旧实现会静默失败，所以这里必须验证真的出现了输入框） */
   const ctxRowId = await page.evaluate(() => window.modelDesk.getDocument().nodes[0].id);
-  page.once('dialog', function (d) { d.accept('主体'); });
   await page.click('#mdOutlineList .md-part-row[data-md-node="' + ctxRowId + '"]', { button: 'right' });
   await page.waitForTimeout(150);
   const ctxUi = await page.evaluate(() => {
@@ -1354,7 +1396,11 @@ const info = (name, extra) => console.log(' ·· ' + name + (extra ? ' · ' + ex
     return { open: !!m, items: m ? Array.from(m.querySelectorAll('[data-md-ctx]')).map(function (b) { return b.dataset.mdCtx; }) : [] };
   });
   await page.click('#mdCtxMenu [data-md-ctx="rename"]');
-  await page.waitForTimeout(200);
+  await page.waitForTimeout(150);
+  const renameInput = await page.$('#mdOutlineList .md-orename');
+  const inlineOpen = !!renameInput;
+  if (renameInput) { await renameInput.fill('主体'); await renameInput.press('Enter'); }
+  await page.waitForTimeout(250);
   const renamed = await page.evaluate(function (id) {
     const doc = window.modelDesk.getDocument();
     const row = document.querySelector('#mdOutlineList .md-part-row[data-md-node="' + id + '"]');
@@ -1367,8 +1413,9 @@ const info = (name, extra) => console.log(' ·· ' + name + (extra ? ' · ' + ex
   }, ctxRowId);
   check(ctxUi.open && ctxUi.items.join(',') === 'rename,export',
     '右键大纲对象弹出菜单（重命名 / 导出所选）', JSON.stringify(ctxUi));
-  check(renamed.name === '主体' && renamed.row === '主体' && renamed.menuGone && renamed.docName !== '主体',
-    '右键重命名对象（大纲同步，不动文档名）', JSON.stringify(renamed));
+  check(inlineOpen && renamed.name === '主体' && renamed.row === '主体' && renamed.menuGone && renamed.docName !== '主体',
+    '右键重命行走行内编辑（不依赖 window.prompt，大纲同步且不动文档名）',
+    JSON.stringify({ inlineOpen, renamed: renamed }));
 
   /* Esc 收起右键菜单 */
   await page.click('#mdOutlineList .md-part-row[data-md-node="' + ctxRowId + '"]', { button: 'right' });
@@ -1690,13 +1737,13 @@ const info = (name, extra) => console.log(' ·· ' + name + (extra ? ' · ' + ex
   const m3 = await page.evaluate(() => ({ mode: window.modelDesk.getState().selMode, tab: document.querySelector('.md-tbtab.on').textContent }));
   check(m3.mode === 'object' && m3.tab === '对象', '「对象」页签回到对象模式', JSON.stringify(m3));
 
-  /* 11.6 M5 基础体：Shelf → 面板 → 创建 → 撤销 */
+  /* 11.6 M5 基础体：工具箱 → 面板 → 创建 → 撤销 */
   await page.evaluate(() => {
     if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
     document.getElementById('mdCube').dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
   });
   await page.waitForTimeout(200);
-  await page.click('.md-shelf-grid button[data-md-prim="sphere"]');
+  await page.click('#mdToolbox button[data-md-prim="sphere"]');
   await page.waitForTimeout(120);
   const dlg = await page.evaluate(() => ({
     on: document.querySelector('.md-overlay').className.indexOf('on') >= 0,
@@ -1704,7 +1751,7 @@ const info = (name, extra) => console.log(' ·· ' + name + (extra ? ' · ' + ex
     fields: document.querySelectorAll('[data-md-psize]').length,
     seg: !!document.querySelector('[data-md-pseg]')
   }));
-  check(dlg.on && dlg.tab === '球体' && dlg.fields === 3 && dlg.seg, 'Shelf 图标打开基础体面板', JSON.stringify(dlg));
+  check(dlg.on && dlg.tab === '球体' && dlg.fields === 3 && dlg.seg, '工具箱图标打开基础体面板', JSON.stringify(dlg));
 
   /* 先清成单个立方体（前面复制面板可能留下副本） */
   await page.evaluate(() => {
@@ -1937,7 +1984,17 @@ const info = (name, extra) => console.log(' ·· ' + name + (extra ? ' · ' + ex
   });
   info('测试资产', JSON.stringify(dockAsset));
 
-  await page.click('.md-act[data-md-act="open"]');
+  /* 顶栏已移除：内容浏览器入口在「文件 → 打开资产…」菜单里 */
+  const menuOpen = await page.evaluate(() => {
+    const btn = document.querySelector('.md-mitem[data-md-menu="文件"]');
+    if (!btn) return '没有文件菜单';
+    btn.click();
+    const item = document.querySelector('#mdDrop .md-mi[data-mdcmd="open"]');
+    if (!item) return '菜单里没有打开资产';
+    item.click();
+    return 'ok';
+  });
+  check(menuOpen === 'ok', '文件菜单里有「打开资产…」入口', menuOpen);
   await page.waitForTimeout(500);
   const dockOpen = await page.evaluate(() => ({
     on: document.querySelector('.md-dock').classList.contains('on'),
@@ -1950,7 +2007,7 @@ const info = (name, extra) => console.log(' ·· ' + name + (extra ? ' · ' + ex
     undo: window.modelDesk.getState().undo
   }));
   check(dockOpen.on && /内容浏览器/.test(dockOpen.tab) && dockOpen.cards === 1 && dockOpen.sub === '1 个资产',
-    '工具行「打开」展开内容浏览器并列出模型库', JSON.stringify(dockOpen));
+    '文件 → 打开资产 展开内容浏览器并列出模型库', JSON.stringify(dockOpen));
   check(dockOpen.buttons.join(',') === '置于,打开',
     '每个资产都有「置于」「打开」两个动作', dockOpen.buttons.join(','));
 
@@ -2723,10 +2780,10 @@ Connections:  {
   check(ext.afterCancel.live === false && ext.afterCancel.panel === false && ext.afterCancel.preview === false,
     '面板 × = 取消会话（预览与面板一起收起）', JSON.stringify(ext.afterCancel));
 
-  /* 货架入口：点一下必须**留下**参数面板并进入 live 会话。
+  /* 工具箱入口：点一下必须**留下**参数面板并进入 live 会话。
    * 以前的 bug 是走 runToolNow → 立刻 commit，面板只闪一帧，用户根本看不到。 */
   const shelfExtrude = await page.evaluate(async () => {
-    const btn = document.querySelector('.md-shelf [data-md-op="extrude"]');
+    const btn = document.querySelector('#mdToolbox [data-md-op="extrude"]');
     if (!btn) return { btn: false };
     btn.click();
     await new Promise(r => setTimeout(r, 180));
@@ -2753,11 +2810,11 @@ Connections:  {
     return out;
   });
   check(shelfExtrude.btn && shelfExtrude.panel && shelfExtrude.live && shelfExtrude.rows === 5,
-    '货架点「挤出」留下参数面板（不再闪一帧就提交）', JSON.stringify(shelfExtrude));
+    '工具箱点「挤出」留下参数面板（不再闪一帧就提交）', JSON.stringify(shelfExtrude));
   check(shelfExtrude.insideWin === true,
     '参数面板落在建模窗口内（窗口没最大化也不会跑到屏幕角落）', JSON.stringify(shelfExtrude.rect));
   check(shelfExtrude.afterClose && shelfExtrude.afterClose.panel === false && shelfExtrude.afterClose.live === false,
-    '货架挤出的面板可关闭并干净取消', JSON.stringify(shelfExtrude.afterClose));
+    '工具箱挤出的面板可关闭并干净取消', JSON.stringify(shelfExtrude.afterClose));
   check(ext.on.faces === 6 && ext.on.verts === 6,
     '保持连接：只在区域外边界长 6 面、共享边共用 6 个新点（无内部隐藏面）', JSON.stringify(ext.on));
   check(ext.off.faces === 8 && ext.off.verts === 8,
@@ -3442,7 +3499,7 @@ Connections:  {
   check(loopCore.tool && loopCore.params === 2,
     '环切已注册为 live 工具（条数 / 滑移两个参数）', JSON.stringify({ tool: loopCore.tool, params: loopCore.params }));
 
-  /* 入口盘点：Shelf 图标 + 工具箱行 + 命令表都得能找到同一个环切 */
+  /* 入口盘点：工具箱行 + 命令表都得能找到同一个环切（顶部工具架已并入工具箱） */
   const loopEntry = await page.evaluate(() => {
     const host = document.getElementById('modelDeskHost');
     return {
@@ -3451,8 +3508,8 @@ Connections:  {
       cmd: !!window.SeedCommands.lookup('mesh.loopcut')
     };
   });
-  check(loopEntry.n >= 2 && loopEntry.toolboxLabel === '环切' && loopEntry.cmd,
-    '环切有 Shelf 图标 + 工具箱行 + 命令表三个入口',
+  check(loopEntry.n >= 1 && loopEntry.toolboxLabel === '环切' && loopEntry.cmd,
+    '环切有工具箱行 + 命令表两个入口',
     JSON.stringify(loopEntry));
 
   /* 三角转四边：成对三角并成四边；UV 接缝不并；单三角不并；三个入口都能找到 */
@@ -3491,7 +3548,7 @@ Connections:  {
   check(t2q.after === 1 && t2q.corners === 4 && t2q.originalUntouched,
     '三角转四边：成对三角并成 1 张四边（原网格不被原地改）', JSON.stringify(t2q));
   check(t2q.seamNull && t2q.singleNull, '三角转四边：UV 接缝 / 单张三角明确拒绝', JSON.stringify({ seam: t2q.seamNull, single: t2q.singleNull }));
-  check(t2q.cmd && t2q.entries >= 2, '三角转四边有 Shelf 图标 + 工具箱行 + 命令表入口', JSON.stringify({ cmd: t2q.cmd, entries: t2q.entries }));
+  check(t2q.cmd && t2q.entries >= 1, '三角转四边有工具箱行 + 命令表入口', JSON.stringify({ cmd: t2q.cmd, entries: t2q.entries }));
 
   /* 统一法线朝向：绕序不一致的四面体 → 全部朝外；UV 跟着角一起翻；原网格不动 */
   const unify = await page.evaluate(() => {
@@ -3562,10 +3619,10 @@ Connections:  {
     JSON.stringify({ flipped: unify.flipped, outward: unify.outward + '/4', vol: unify.vol }));
   check(unify.vol > 0 && unify.uvOk && unify.untouched, '统一法线朝向：UV 跟着角一起翻，原网格不被原地改',
     JSON.stringify({ vol: unify.vol, uvOk: unify.uvOk, untouched: unify.untouched }));
-  check(unify.cmd && unify.entries >= 2, '统一法线有 Shelf 图标 + 工具箱行 + 命令表入口',
+  check(unify.cmd && unify.entries >= 1, '统一法线有工具箱行 + 命令表入口',
     JSON.stringify({ cmd: unify.cmd, entries: unify.entries }));
 
-  /* 入口不能只有图标：菜单里要有能按文字找到的条目（Shelf 图标窄窗口会被裁） */
+  /* 入口不能只有图标：菜单里要有能按文字找到的条目（窄窗口里图标会被裁） */
   const menuUnify = await page.evaluate(() => {
     const btn = Array.from(document.querySelectorAll('.md-mitem[data-md-menu]'))
       .find(b => b.textContent.trim() === '修改');
@@ -3833,7 +3890,7 @@ Connections:  {
       /* 编辑器模式：左上角开关同时也是「绘制界面」的入口 */
       editor: document.querySelector('.md-app').dataset.mdEditor,
       barShown: !document.getElementById('mdPaintBar').hidden,
-      shelfDisplay: getComputedStyle(document.querySelector('.md-shelf')).display,
+      shelfGone: !document.querySelector('.md-shelf'),
       stripDisplay: getComputedStyle(document.querySelector('.md-strip')).display
     };
   });
@@ -3845,9 +3902,9 @@ Connections:  {
     '右侧只留绘画工具箱：模式切换在左上角，属性入口不进绘制模式',
     JSON.stringify({ dir: paintTab.dir, propsHidden: paintTab.propsHidden, modeTabs: paintTab.modeTabs, propsToggleHidden: paintTab.propsToggleHidden, title: paintTab.rightTitle }));
   check(paintTab.editor === 'paint' && paintTab.barShown === true &&
-    paintTab.shelfDisplay === 'none' && paintTab.stripDisplay === 'none',
-    '绘制模式：顶部换成笔刷条，建模工具架 / 竖条整排收起',
-    JSON.stringify({ editor: paintTab.editor, bar: paintTab.barShown, shelf: paintTab.shelfDisplay, strip: paintTab.stripDisplay }));
+    paintTab.shelfGone === true && paintTab.stripDisplay === 'none',
+    '绘制模式：顶部换成笔刷条，建模竖条整排收起，顶部工具架已移除',
+    JSON.stringify({ editor: paintTab.editor, bar: paintTab.barShown, shelfGone: paintTab.shelfGone, strip: paintTab.stripDisplay }));
 
   /* 绘制模式左侧专业工具栏：清单 + 选中态与 st.paint.tool 同步。
    * 这是「参考图像编辑器」那一列的地基 —— 工具不在 = 界面退化成只有一支画笔。 */
@@ -4308,7 +4365,7 @@ Connections:  {
       pointerId: 77, clientX: cx, clientY: cy
     }));
     /* 先打开 UV 岛遮罩，验证落笔时上下文真的加了岛剪裁，抬笔后剪裁被释放。
-     * 用工具架上的按钮切：复选框不在事件宿主里，直接 dispatch 改不到状态。 */
+     * 用绘画工具条上的按钮切：复选框不在事件宿主里，直接 dispatch 改不到状态。 */
     if (!API.getState().paintMask) document.querySelector('[data-md-pmask]').click();
     const before = (API.getDocument().materials.slotMaps || [])[0] || '';
     send('pointerdown', x, y);
@@ -5740,14 +5797,15 @@ Connections:  {
       kind: s.tbKind, boxHidden: document.getElementById('mdPaintBox').hidden,
       editor: s.editor, barHidden: document.getElementById('mdPaintBar').hidden,
       railHidden: document.getElementById('mdPaintRail').hidden,
-      shelf: getComputedStyle(document.querySelector('.md-shelf')).display
+      shelfGone: !document.querySelector('.md-shelf'),
+      primGroup: document.querySelectorAll('#mdToolbox [data-md-prim]').length
     };
   });
   check(backModel.kind === 'model' && backModel.boxHidden, '切回建模工具箱后绘画面板收起', JSON.stringify(backModel));
   check(backModel.editor === 'model' && backModel.barHidden === true && backModel.railHidden === true &&
-    backModel.shelf !== 'none',
-    '切回建模模式：笔刷条与左侧绘制工具栏收起，建模工具架恢复',
-    JSON.stringify({ editor: backModel.editor, bar: backModel.barHidden, rail: backModel.railHidden, shelf: backModel.shelf }));
+    backModel.shelfGone === true && backModel.primGroup === 6,
+    '切回建模模式：笔刷条与左侧绘制工具栏收起，基础体仍在工具箱里',
+    JSON.stringify({ editor: backModel.editor, bar: backModel.barHidden, rail: backModel.railHidden, prim: backModel.primGroup }));
 
   /* 组件单独显示：面模式下选一张面，隔离后只显示这张面（替身网格），退出恢复整只对象 */
   await page.keyboard.press('F11');
@@ -5925,10 +5983,10 @@ Connections:  {
   check(propsTab.dockH >= 50 && propsTab.dockBottomGap <= 1 && propsTab.paramsAboveDock,
     '底部功能页卡槽固定在细节面板底部（内容区在其上方滚动）',
     JSON.stringify({ h: propsTab.dockH, gap: propsTab.dockBottomGap, above: propsTab.paramsAboveDock }));
-  check(propsTab.pages.join(',') === 'object,material,modifier,component,render' &&
+  check(propsTab.pages.join(',') === 'object,material,modifier,component,rig,weight,render' &&
     propsTab.activePage === 'object' &&
     propsTab.dockWidths.length >= 4 && propsTab.dockWidths.every(w => w >= 34),
-    '卡槽含对象 / 材质 / 修改器 / 组件 / 纹理生成五页，默认对象且按钮等宽可读',
+    '卡槽含对象 / 材质 / 修改器 / 组件 / 骨架 / 权重 / 纹理生成七页（组件 / 骨架 / 权重按对象能力显隐），默认对象且可见按钮等宽可读',
     propsTab.pages.join(',') + ' · on=' + propsTab.activePage + ' · w=' + propsTab.dockWidths.join('/'));
 
   /* 材质页 UV 区：UV 编辑器入口 + UV 对照贴图开关（视图级，不写文档、不进历史） */
@@ -5961,7 +6019,7 @@ Connections:  {
     '材质页 UV 区：UV 编辑器入口 + UV 对照贴图可开关（文字不截断、只改显示、不写历史）',
     JSON.stringify(uvTools));
 
-  /* 「占位控件落实」：视口条 5 个下拉 / 大纲三页签 / 视图行 / 工具架页签 / 命令行 */
+  /* 「占位控件落实」：视口条 5 个下拉 / 大纲三页签 / 视图行 / 工具箱分组 / 命令行 */
   const uiCtrl = await page.evaluate(async () => {
     const q = (s) => document.querySelector(s);
     const popItem = (text) => Array.from(document.querySelectorAll('.md-pop .md-mi'))
@@ -6016,7 +6074,7 @@ Connections:  {
     popItem('大纲视图').click();
     out.outlineBack = !q('.md-outline').hidden;
 
-    /* 大纲三页签：帮助 → 显示 */
+    /* 大纲三页签：帮助 → 全部 */
     q('[data-md-otab="help"]').click();
     out.helpNote = (q('#mdOutlineList .md-note') || {}).textContent || '';
     q('[data-md-otab="all"]').click();
@@ -6028,17 +6086,17 @@ Connections:  {
     q('[data-md-view="iso"]').click();
     out.viewIso = state().viewName;
 
-    /* 工具架页签：渲染页 → FX 空页 → 回多边形 */
-    q('[data-md-stab="render"]').click();
-    out.shelfRender = state().shelfTab;
-    out.shelfRenderVisible = Array.from(document.querySelectorAll('.md-shelf-grid .md-sico'))
-      .filter((b) => !b.hidden).length;
-    q('[data-md-stab="fx"]').click();
-    out.fxNote = q('#mdShelfNote').hidden ? '' : q('#mdShelfNote').textContent;
-    q('[data-md-stab="poly"]').click();
-    out.shelfBack = state().shelfTab;
-    out.shelfPolyVisible = Array.from(document.querySelectorAll('.md-shelf-grid .md-sico'))
-      .filter((b) => !b.hidden).length;
+    /* 工具架已并入工具箱：顶部横栏移除，基础体 / 贴图与 UV 两组落在建模工具箱里 */
+    out.shelfGone = !q('.md-shelf');
+    out.tbPrims = document.querySelectorAll('#mdToolbox [data-md-prim]').length;
+    out.tbTex = Array.from(document.querySelectorAll('#mdToolbox [data-md-act]'))
+      .map((b) => b.dataset.mdAct).filter((k) => ['tex', 'uv', 'projbake'].indexOf(k) >= 0);
+    out.tbOps = document.querySelectorAll('#mdToolbox [data-md-op]').length;
+    out.placeholderTools = document.querySelectorAll('#mdToolbox [data-md-todo]').length;
+    /* 每个工具按钮都必须有真图标；缺图标会直接渲染出 "undefined" 文字 */
+    out.iconless = Array.from(document.querySelectorAll('#mdToolbox .md-op'))
+      .filter((b) => !b.querySelector('svg'))
+      .map((b) => (b.querySelector('.md-op-lb') || {}).textContent || '?');
 
     /* 命令行：camera / display / tone / exposure */
     const cmd = (v) => {
@@ -6076,14 +6134,16 @@ Connections:  {
     '视口「渲染器▾」色调映射与曝光可切换并恢复', JSON.stringify({ tone: uiCtrl.tone, exposure: uiCtrl.exposure, back: uiCtrl.toneBack }));
   check(uiCtrl.outlineHidden === true && uiCtrl.outlineBack === true,
     '视口「面板▾」可隐藏 / 恢复大纲', JSON.stringify({ hidden: uiCtrl.outlineHidden, back: uiCtrl.outlineBack }));
-  check(uiCtrl.helpNote != null && uiCtrl.helpNote.indexOf('显示') >= 0 && uiCtrl.outlineTabBack === 'all',
-    '大纲「显示 / 隐藏 / 帮助」页签可切换，帮助页给出说明', JSON.stringify({ note: uiCtrl.helpNote, tab: uiCtrl.outlineTabBack }));
+  check(uiCtrl.helpNote != null && uiCtrl.helpNote.indexOf('全部') >= 0 && uiCtrl.outlineTabBack === 'all',
+    '大纲「全部 / 隐藏 / 帮助」页签可切换，帮助页给出说明', JSON.stringify({ note: uiCtrl.helpNote, tab: uiCtrl.outlineTabBack }));
   check(uiCtrl.viewTop === '顶视图' && uiCtrl.viewIso === '轴测',
     '大纲视图行可点击切换相机（top / persp）', JSON.stringify({ top: uiCtrl.viewTop, iso: uiCtrl.viewIso }));
-  check(uiCtrl.shelfRender === 'render' && uiCtrl.shelfRenderVisible >= 3 &&
-    uiCtrl.fxNote != null && uiCtrl.fxNote.indexOf('FX') >= 0 && uiCtrl.shelfBack === 'poly' && uiCtrl.shelfPolyVisible >= 10,
-    '工具架 7 个页签可切换，渲染页 3 个真工具 / FX 页给出未接入说明',
-    JSON.stringify(uiCtrl));
+  check(uiCtrl.shelfGone === true && uiCtrl.tbPrims === 6 && (uiCtrl.tbTex || []).length === 3 &&
+    (uiCtrl.tbOps || 0) >= 20 && uiCtrl.placeholderTools === 0 &&
+    (uiCtrl.iconless || []).length === 0,
+    '工具架已并入工具箱：基础体 6 / 贴图与 UV 3 全在，横栏与占位图标已移除',
+    JSON.stringify({ gone: uiCtrl.shelfGone, prims: uiCtrl.tbPrims, tex: uiCtrl.tbTex,
+      ops: uiCtrl.tbOps, tools: uiCtrl.placeholderTools, iconless: uiCtrl.iconless }));
   check(uiCtrl.cmdView === '后视图' && uiCtrl.cmdVertsOff === false &&
     uiCtrl.cmdTone === 'reinhard' && Math.abs(uiCtrl.cmdExposure - 1.1) < 1e-6 && uiCtrl.cmdRestore === '轴测',
     '命令行 camera / display / tone / exposure 全部生效',
@@ -7903,6 +7963,425 @@ Connections:  {
     '同一资产 slotGroup 的内部材质共享不拆（GLB 多对象一套 UV）', JSON.stringify(slotOwner));
   check(slotOwner.blockedApplied === 0 && slotOwner.ownedApplied > 0,
     'applySlotTexture 按 owner 写入：别人的槽一张材质都不写', JSON.stringify(slotOwner));
+
+  /* 12.5 保留骨架的导入（阶段 2）：用程序化生成的蒙皮 GLB 走完整导入链，
+   * 验证「骨架 / 权重 / 组节点 / SkinnedMesh」都活着，且导出后仍带着它们。
+   * 不依赖 Tripo，也不读任何外部资产。 */
+  const rig = await page.evaluate(async () => {
+    const THREE = window.THREE, S = window.SeedModel.Scene, G = window.SeedGLB;
+
+    /* 4 顶点两三角的蒙皮片：左半绑 root，右半绑 tip */
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array([
+      0, 0, 0, 1, 0, 0, 1, 1, 0,
+      0, 0, 0, 1, 1, 0, 0, 1, 0
+    ]), 3));
+    geo.setAttribute('uv', new THREE.BufferAttribute(new Float32Array([
+      0, 0, 1, 0, 1, 1, 0, 0, 1, 1, 0, 1
+    ]), 2));
+    geo.setAttribute('skinIndex', new THREE.Uint16BufferAttribute(new Uint16Array([
+      0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+      1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0
+    ]), 4));
+    geo.setAttribute('skinWeight', new THREE.Float32BufferAttribute(new Float32Array([
+      1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0,
+      1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0
+    ]), 4));
+    geo.setIndex([0, 1, 2, 3, 4, 5]);
+
+    const bone0 = new THREE.Bone(); bone0.name = 'root';
+    const bone1 = new THREE.Bone(); bone1.name = 'tip';
+    bone1.position.set(0, 1, 0);
+    bone0.add(bone1);
+    const skinMesh = new THREE.SkinnedMesh(geo, new THREE.MeshStandardMaterial({ color: 0x88aaee }));
+    skinMesh.name = 'rigbody';
+    const root = new THREE.Group(); root.name = 'rigmodel';
+    root.add(bone0); root.add(skinMesh);
+    root.updateMatrixWorld(true);
+    skinMesh.bind(new THREE.Skeleton([bone0, bone1]));
+
+    const glb = await new Promise(function (res, rej) {
+      new THREE.GLTFExporter().parse(root, res, rej, { binary: true });
+    });
+    const url = await new Promise(function (res) {
+      const r = new FileReader();
+      r.onload = function () { res(r.result); };
+      r.readAsDataURL(new Blob([glb], { type: 'model/gltf-binary' }));
+    });
+
+    window.openagiDesktop = {
+      assetPut: async o => ({ ok: true, asset: { id: o.id, name: o.name } }),
+      assetList: async () => ({ ok: true, assets: [
+        { id: 'rig-asset-1', name: '绑定测试.glb', kind: 'model', ext: 'glb', size: glb.byteLength, updated: Date.now() }
+      ] }),
+      assetRead: async () => ({ ok: true, dataURL: url }),
+      assetThumb: async () => ({ ok: false })
+    };
+    await window.modelDesk.openAsset('rig-asset-1');
+
+    const doc = window.modelDesk.getDocument();
+    const meshNodes = S.nodesOf(doc);
+    const groups = doc.nodes.filter(function (n) { return n.type === 'group'; });
+    const skinIds = Object.keys(doc.skins || {});
+    const skelIds = Object.keys(doc.skeletons || {});
+    const obj = meshNodes.length ? window.modelDesk.nodeObject(meshNodes[0].id) : null;
+
+    /* 大纲点骨架根 = 选中整棵子树的网格（整体变换的入口） */
+    const gid = groups[0] ? groups[0].id : '';
+    const row = gid ? document.querySelector('[data-md-node="' + gid + '"]') : null;
+    if (row) row.click();
+    const after = window.modelDesk.getDocument();
+    const selIds = (after.selection && after.selection.nodeIds) || [];
+    const selMeshes = selIds.filter(function (id) {
+      const n = S.nodeById(after, id);
+      return n && n.type !== 'group';
+    });
+
+    /* 导出往返：exportBytes 出的是纯 GLB，文档要像存盘那样注入 seedModel 再读回 */
+    const bytes = await window.modelDesk.exportBytes();
+    const withExtras = G.injectSeedModel(bytes, S.toSeedModel(doc));
+    const back = S.validate(G.readSeedModel(G.fromDataURL(G.toDataURL(withExtras))));
+
+    return {
+      ok: !!doc,
+      groups: groups.length,
+      meshNodes: meshNodes.length,
+      skinIds: skinIds.length,
+      skelIds: skelIds.length,
+      joints: skelIds.length ? doc.skeletons[skelIds[0]].joints.length : 0,
+      isSkinned: !!(obj && obj.isSkinnedMesh),
+      bones: obj && obj.skeleton ? obj.skeleton.bones.length : 0,
+      hasSkinAttr: !!(obj && obj.geometry.getAttribute && obj.geometry.getAttribute('skinIndex')),
+      groupRow: !!row,
+      groupSelMeshes: selMeshes.length,
+      rtOk: back.ok,
+      rtSkins: back.doc ? Object.keys(back.doc.skins || {}).length : -1,
+      rtSkeletons: back.doc ? Object.keys(back.doc.skeletons || {}).length : -1
+    };
+  });
+  check(rig.ok && rig.groups >= 1 && rig.meshNodes >= 1 && rig.skinIds >= 1 && rig.skelIds >= 1 && rig.joints >= 2,
+    '带骨骼的 GLB 导入后保留骨架 / 蒙皮 / 组节点', JSON.stringify(rig));
+  check(rig.isSkinned && rig.bones >= 2 && rig.hasSkinAttr,
+    '视口装配成真正的 SkinnedMesh（骨骼在场景图里、几何带权重）', JSON.stringify(rig));
+  check(rig.groupRow && rig.groupSelMeshes >= 1,
+    '大纲点骨架根会选中整棵子树的网格（可整体变换）', JSON.stringify(rig));
+  check(rig.rtOk && rig.rtSkins === rig.skinIds && rig.rtSkeletons === rig.skelIds,
+    '导出往返后骨架与蒙皮仍在（存盘不丢绑定）', JSON.stringify(rig));
+
+  /* 12.6 骨架 / 权重编辑器（P0 / P2 / P3）：属性页要真能点到、改到文档、画到视口。
+   * 上一步已经把带骨架的模型打开；这里选中它的网格节点，走真实点击。 */
+  const rigUi = await page.evaluate(async () => {
+    const sleep = ms => new Promise(r => setTimeout(r, ms));
+    const S = window.SeedModel.Scene;
+    const Rig = window.SeedRigEdit;
+    const SS = window.SeedSkinStack;
+    const API = window.modelDesk;
+    const dock = id => document.querySelector('.md-pdock-b[data-md-page="' + id + '"]');
+    const partCount = part => {
+      let n = 0;
+      API.__debug().scene.traverse(o => { if (o.userData && o.userData.mdPart === part) n++; });
+      return n;
+    };
+
+    let doc = API.getDocument();
+    const meshNode = (doc.nodes || []).find(n => n.type !== 'group' && n.meshRef && doc.skins && doc.skins[n.meshRef]);
+    if (!meshNode) return { err: '没有蒙皮网格节点' };
+    const ref = meshNode.meshRef;
+
+    /* 选中网格本身（骨架 / 权重页按「当前对象自己是否蒙皮」显隐） */
+    const row = document.querySelector('#mdOutlineList [data-md-node="' + meshNode.id + '"]') ||
+      document.querySelector('[data-md-node="' + meshNode.id + '"]');
+    if (row) row.click();
+    await sleep(80);
+
+    const out = {
+      rigBtn: !!dock('rig') && !dock('rig').hidden,
+      weightBtn: !!dock('weight') && !dock('weight').hidden,
+      /* 默认「显示骨骼」：导入 / 打开带骨架的模型后，不切骨架页也应看到骨头 */
+      bonesAuto: partCount('rigov') > 0
+    };
+
+    /* ---- 骨架页：关节树、加骨 / 删骨、变换输入、视口骨架线 ---- */
+    if (dock('rig')) dock('rig').click();
+    await sleep(120);
+    doc = API.getDocument();
+    const skelId = doc.skins[ref].skeleton;
+    const j0 = doc.skeletons[skelId].joints.length;
+    out.rigRows0 = document.querySelectorAll('.md-rig-j').length;
+    out.rigOverlay = partCount('rigov');
+    out.rigTrsInputs = document.querySelectorAll('[data-md-rigtrs]').length;
+    out.rigParent = !!document.querySelector('[data-md-rigparent]');
+
+    const addBtn = document.querySelector('[data-md-rig="add"]');
+    if (addBtn) addBtn.click();
+    await sleep(140);
+    doc = API.getDocument();
+    out.added = doc.skeletons[skelId].joints.length - j0;
+    out.rigRows1 = document.querySelectorAll('.md-rig-j').length;
+    out.jointSelected = document.querySelectorAll('.md-rig-j.on').length;
+
+    const delBtn = document.querySelector('[data-md-rig="del"]');
+    if (delBtn) delBtn.click();
+    await sleep(140);
+    doc = API.getDocument();
+    out.restored = doc.skeletons[skelId].joints.length === j0;
+
+    /* 关节变换：setJointTransform 会重算 inverseBind（UI 数字框最终调的就是它） */
+    out.trs = false;
+    try {
+      const before = JSON.stringify(doc.skeletons[skelId].joints[1].transform || null);
+      out.trs = Rig.setJointTransform(doc, skelId, 1, { position: [0, 1.25, 0] });
+      out.trsChanged = JSON.stringify(doc.skeletons[skelId].joints[1].transform || null) !== before;
+      Rig.setJointTransform(doc, skelId, 1, { position: [0, 1, 0] });
+    } catch (e) { out.trsErr = String(e && e.message); }
+
+    /* ---- 权重页：骨列表、热力图、画笔、附加骨层、烘焙 ---- */
+    if (dock('weight')) dock('weight').click();
+    await sleep(150);
+    doc = API.getDocument();
+    out.weightBones = document.querySelectorAll('.md-wbone').length;
+    out.wheat = partCount('wheat');
+    out.paintBtn = !!document.querySelector('[data-md-wpaint]');
+    out.layerAddBtns = document.querySelectorAll('[data-md-wadd]').length;
+
+    const bones = document.querySelectorAll('.md-wbone');
+    if (bones.length > 1) bones[1].click();
+    await sleep(120);
+    out.wboneOn = document.querySelectorAll('.md-wbone.on').length;
+    out.wheatAfter = partCount('wheat');
+
+    /* 画笔数据层：UI 的落笔最终调 applyWeightStroke（命中点带 falloff）。
+     * 取最后一个顶点、涂**另一根骨**（它原本 100% 绑 tip），才有可观测变化。 */
+    const live = S.getMesh(doc, { meshRef: ref, type: 'mesh' });
+    const nV = live ? Math.floor((live.positions || []).length / 3) : 0;
+    const vid = Math.max(0, nV - 1);
+    const bakeBefore = doc.skins[ref].skinWeight;
+    const rows0 = Rig.weightRows(doc, ref);
+    let sum0 = 0;
+    if (rows0) for (let k = 0; k < 4; k++) sum0 += rows0.weight[vid * 4 + k];
+    out.paint = Rig.applyWeightStroke(doc, ref, [{ vertex: vid, falloff: 1 }], 0, 0.5, 'add');
+    const rows1 = Rig.weightRows(doc, ref);
+    let joint0W = 0;
+    if (rows1) for (let k = 0; k < 4; k++) if (rows1.index[vid * 4 + k] === 0) joint0W += rows1.weight[vid * 4 + k];
+    out.paintSum0 = Math.abs(sum0 - 1) < 1e-3;
+    out.paintGain = joint0W > 0.01;
+
+    /* 骨半径放大到 2：默认 0.25 只覆盖骨头附近，改第一根骨时其余顶点不变（测试会误判） */
+    const boneInput = document.querySelector('[data-md-wbone]');
+    if (boneInput) {
+      boneInput.value = '2';
+      boneInput.dispatchEvent(new Event('change', { bubbles: true }));
+    }
+    const addBoneBtn = Array.from(document.querySelectorAll('[data-md-wadd]')).find(b => b.dataset.mdWadd === 'addBones');
+    const sigOf = res => {
+      if (!res) return '';
+      let s = '';
+      for (let k = 0; k < res.weight.length; k++) s += res.weight[k].toFixed(3) + ',';
+      return s;
+    };
+    const evalBefore = sigOf(SS.evaluate(doc, ref));
+    if (addBoneBtn) addBoneBtn.click();
+    await sleep(160);
+    doc = API.getDocument();
+    const stack = doc.skinStacks && doc.skinStacks[ref];
+    out.layers = stack ? stack.layers.map(l => l.kind).join(',') : '';
+    out.layerRows = document.querySelectorAll('.md-wl-row').length;
+    out.evalChanged = sigOf(SS.evaluate(doc, ref)) !== evalBefore;
+
+    /* 生成并混合：用克隆网格当「人体」源，验证 transfer + addBones + mask 一次生成 */
+    let fakeOk = false;
+    try {
+      doc.meshes['fake-body'] = JSON.parse(JSON.stringify(doc.meshes[ref]));
+      doc.skins['fake-body'] = JSON.parse(JSON.stringify(doc.skins[ref]));
+      doc.skins['fake-body'].meshRef = 'fake-body';
+      /* 重渲染权重页，让「人体」下拉出现刚加进去的源 */
+      if (dock('object')) dock('object').click();
+      await sleep(60);
+      if (dock('weight')) dock('weight').click();
+      await sleep(120);
+      const sel = document.querySelector('[data-md-wsource]');
+      fakeOk = !!(sel && Array.from(sel.options).some(o => o.value === 'fake-body'));
+      if (fakeOk) {
+        const resetBtn = document.querySelector('[data-md-wreset]');
+        if (resetBtn) { resetBtn.click(); await sleep(120); }
+        const mixBtn = document.querySelector('[data-md-wattach]');
+        if (mixBtn) mixBtn.click();
+        await sleep(220);
+      }
+    } catch (e) { out.fakeErr = String(e && e.message); }
+    doc = API.getDocument();
+    const stack2 = doc.skinStacks && doc.skinStacks[ref];
+    const kinds = stack2 ? stack2.layers.map(l => l.kind) : [];
+    out.mixLayers = kinds.join(',');
+    out.mixOk = fakeOk && kinds.indexOf('transfer') >= 0 && kinds.indexOf('addBones') >= 0;
+
+    /* 烘焙：按钮点完，文档里的蒙皮权重应等于当前权重层的求值结果 */
+    const bakeBtn = document.querySelector('[data-md-wbake]');
+    if (bakeBtn) { bakeBtn.click(); await sleep(220); }
+    doc = API.getDocument();
+    out.bakedChanged = doc.skins[ref].skinWeight !== bakeBefore;
+    const evalRes = SS.evaluate(doc, ref);
+    const packedW = S.unpackSkinWeight(doc.skins[ref].skinWeight) || [];
+    let match = 0, cmp = 0;
+    if (evalRes) {
+      for (let k = 0; k < Math.min(16, packedW.length); k++) {
+        cmp++;
+        if (Math.abs(packedW[k] - evalRes.weight[k]) < 1e-3) match++;
+      }
+    }
+    out.bakedMatches = cmp > 0 && match === cmp;
+
+    /* 清理：移除伪造源、丢掉权重层、回到对象页；再用「显示 → 隐藏骨骼」验证开关 */
+    try {
+      delete doc.meshes['fake-body'];
+      delete doc.skins['fake-body'];
+      if (doc.skinStacks) delete doc.skinStacks[ref];
+      if (dock('object')) dock('object').click();
+      await sleep(120);
+    } catch (e) {}
+    out.bonesStayOnObject = partCount('rigov') > 0;
+    try {
+      const showBtn = Array.from(document.querySelectorAll('.md-mitem')).find(b => /显示/.test(b.textContent || ''));
+      if (showBtn) {
+        showBtn.click();
+        await sleep(60);
+        const boneItem = Array.from(document.querySelectorAll('.md-mi')).find(b => /骨骼/.test(b.textContent || ''));
+        if (boneItem) boneItem.click();
+        await sleep(140);
+      }
+    } catch (e) {}
+    out.overlayCleared = partCount('rigov') === 0 && partCount('wheat') === 0;
+    return out;
+  });
+  check(!rigUi.err && rigUi.rigBtn && rigUi.weightBtn,
+    '选中蒙皮网格后属性卡槽出现「骨架 / 权重」两页', JSON.stringify(rigUi));
+  check(!rigUi.err && rigUi.bonesAuto,
+    '导入带骨架的模型后默认显示骨骼（不切骨架页也能看到）', JSON.stringify({
+      bones: rigUi.bonesAuto, overlay: rigUi.rigOverlay
+    }));
+  check(rigUi.rigRows0 >= 2 && rigUi.rigOverlay >= 1 && rigUi.rigTrsInputs === 9 && rigUi.rigParent,
+    '骨架页渲染关节树、九宫格变换输入与视口骨架线', JSON.stringify({
+      rows: rigUi.rigRows0, overlay: rigUi.rigOverlay, trs: rigUi.rigTrsInputs, parent: rigUi.rigParent
+    }));
+  check(rigUi.added === 1 && rigUi.rigRows1 === rigUi.rigRows0 + 1 && rigUi.jointSelected === 1 && rigUi.restored,
+    '「＋ 子骨」追加关节并自动选中；「删除骨」恢复原数量', JSON.stringify({
+      added: rigUi.added, rows: rigUi.rigRows1, sel: rigUi.jointSelected, restored: rigUi.restored
+    }));
+  check(rigUi.trs && rigUi.trsChanged,
+    '关节变换写回骨架（改位置后 inverseBind 重算）', JSON.stringify({ trs: rigUi.trs, changed: rigUi.trsChanged }));
+  check(rigUi.weightBones >= 2 && rigUi.wheat >= 1 && rigUi.paintBtn && rigUi.layerAddBtns === 3,
+    '权重页列出骨头、视口出热力图，画笔与三种层按钮齐全', JSON.stringify({
+      bones: rigUi.weightBones, wheat: rigUi.wheat, paint: rigUi.paintBtn, add: rigUi.layerAddBtns
+    }));
+  check(rigUi.wboneOn === 1 && rigUi.wheatAfter >= 1,
+    '切换骨头后热力图跟随所选关节重画', JSON.stringify({ on: rigUi.wboneOn, wheat: rigUi.wheatAfter }));
+  check(rigUi.paint && rigUi.paintSum0 && rigUi.paintGain,
+    '权重画笔写入后四槽归一、目标骨权重上升', JSON.stringify({
+      ok: rigUi.paint, sum: rigUi.paintSum0, gain: rigUi.paintGain
+    }));
+  check(rigUi.layers.indexOf('addBones') >= 0 && rigUi.layerRows === rigUi.layers.split(',').length && rigUi.evalChanged,
+    '「＋ 附加骨」生成权重层并即时重算（层列表同步）', JSON.stringify({
+      layers: rigUi.layers, rows: rigUi.layerRows, changed: rigUi.evalChanged
+    }));
+  check(rigUi.mixOk,
+    '「生成并混合」一次生成人体传递 + 附加骨（并按去人体比例压遮罩）', JSON.stringify({
+      fake: rigUi.mixOk, layers: rigUi.mixLayers, err: rigUi.fakeErr || ''
+    }));
+  check(rigUi.bakedChanged && rigUi.bakedMatches,
+    '「烘焙到蒙皮」把权重层求值结果写进 doc.skins（渲染 / 导出只读它）', JSON.stringify({
+      changed: rigUi.bakedChanged, matches: rigUi.bakedMatches
+    }));
+  check(rigUi.bonesStayOnObject && rigUi.overlayCleared,
+    '骨架叠加不绑属性页；「显示 → 隐藏骨骼」后叠加层收起', JSON.stringify({
+      stay: rigUi.bonesStayOnObject, cleared: rigUi.overlayCleared
+    }));
+
+  /* 12.7 拖文件进场景：整窗遮罩 / 松手导入 / 扩展名过滤 / 文件菜单入口。
+   * 用一个最小 OBJ 走完整链路（FBX / GLB 走同一个 Model3D.load 分支）。 */
+  const dropUi = await page.evaluate(async () => {
+    const sleep = ms => new Promise(r => setTimeout(r, ms));
+    const host = document.getElementById('modelDeskHost');
+    const mask = document.getElementById('mdFileDrop');
+    const statusEl = document.getElementById('mdStatus');
+    if (!host || !mask) return { err: '没有宿主节点或遮罩' };
+    const nodesNow = () => {
+      const d = window.modelDesk.getDocument();
+      return d ? window.SeedModel.Scene.nodesOf(d).length : 0;
+    };
+    const mkDT = files => {
+      const dt = new DataTransfer();
+      files.forEach(f => dt.items.add(f));
+      return dt;
+    };
+    const ev = (type, dt) => new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer: dt });
+
+    const before = nodesNow();
+    /* 场景里已经有物体：导入不能再沿 X 轴错开，否则蒙皮网格会被推走而骨架留在原点 */
+    const prior = window.SeedModel.Scene.nodesOf(window.modelDesk.getDocument()).map(n => n.id);
+    const obj = 'v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n';
+    const dt = mkDT([new File([obj], 'probe-drop.obj', { type: 'model/obj' })]);
+
+    host.dispatchEvent(ev('dragenter', dt));
+    const shown = !mask.hidden;
+    host.dispatchEvent(ev('dragover', dt));
+    await sleep(40);
+    host.dispatchEvent(ev('drop', dt));
+    const hiddenOnDrop = mask.hidden;
+
+    for (let i = 0; i < 80; i++) {
+      await sleep(50);
+      if (nodesNow() > before) break;
+    }
+    const added = nodesNow() - before;
+    const statusOk = /已导入/.test(statusEl ? statusEl.textContent : '');
+    /* 新节点的位置必须与源文件一致（OBJ 顶点即世界坐标，节点变换应为单位），不因已有物体而偏移 */
+    const fresh = window.SeedModel.Scene.nodesOf(window.modelDesk.getDocument())
+      .filter(n => prior.indexOf(n.id) < 0);
+    const freshPos = fresh.length && fresh[0].transform ? fresh[0].transform.position : null;
+    const noOffset = !!freshPos && freshPos.every(v => Math.abs(Number(v) || 0) < 1e-6);
+
+    /* 不支持的扩展名：不动文档，状态行给出提示 */
+    const n1 = nodesNow();
+    host.dispatchEvent(ev('drop', mkDT([new File(['hello'], 'note.txt', { type: 'text/plain' })])));
+    await sleep(220);
+    const ignored = nodesNow() === n1;
+    const rejectMsg = /只支持/.test(statusEl ? statusEl.textContent : '');
+
+    /* 文件菜单里有「导入模型文件…」，且能唤起隐藏的 file input（菜单项要展开才在 DOM 里） */
+    let menuHit = false;
+    const fileBtn = Array.from(document.querySelectorAll('.md-mitem'))
+      .find(b => /文件/.test(b.textContent || ''));
+    if (fileBtn) {
+      fileBtn.click();
+      await sleep(60);
+      menuHit = Array.from(document.querySelectorAll('.md-mi'))
+        .some(b => /导入模型文件/.test(b.textContent || ''));
+      fileBtn.click();
+      await sleep(40);
+    }
+    const input = document.getElementById('mdImportFile');
+    const inputOk = !!(input && input.type === 'file' && /fbx/i.test(input.accept) && input.multiple);
+
+    return { shown, hiddenOnDrop, added, statusOk, noOffset, freshPos, ignored, rejectMsg, menuHit, inputOk };
+  });
+  check(!dropUi.err && dropUi.shown && dropUi.hiddenOnDrop,
+    '拖入文件时出现整窗遮罩，松手后收起', JSON.stringify(dropUi));
+  check(dropUi.added === 1 && dropUi.statusOk,
+    '拖入 OBJ 后并入当前场景（对象 +1，状态行提示已导入）', JSON.stringify({
+      added: dropUi.added, status: dropUi.statusOk
+    }));
+  check(dropUi.noOffset,
+    '场景已有物体时导入仍落在原点（不做 X 偏移，骨架 / 蒙皮不会错位）', JSON.stringify({
+      pos: dropUi.freshPos
+    }));
+  check(dropUi.ignored && dropUi.rejectMsg,
+    '不支持的扩展名不污染场景，状态行给出格式提示', JSON.stringify({
+      ignored: dropUi.ignored, msg: dropUi.rejectMsg
+    }));
+  check(dropUi.menuHit && dropUi.inputOk,
+    '「文件 → 导入模型文件…」入口与隐藏 file input（FBX / 多选）存在', JSON.stringify({
+      menu: dropUi.menuHit, input: dropUi.inputOk
+    }));
 
   /* 13. 截图（整窗 + 视口） */
   try {

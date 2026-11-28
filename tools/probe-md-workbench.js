@@ -3,7 +3,7 @@
  * 用法：node tools/probe-md-workbench.js
  *
  * 判据（数据级，不看截图）：
- *  ① 面板注册表：大纲 / 右侧 / 内容浏览器 / 工具架 都有尺寸与显隐描述；
+ *  ① 面板注册表：大纲 / 右侧 / 内容浏览器 都有尺寸与显隐描述；
  *     三条分割条真实挂在 DOM 上，方向与面板一致。顶栏命令搜索 / 工作区按钮 /
  *     视口分角读数存在，且窄窗口下不溢出。
  *  ② 分割条拖动改尺寸、双击复位；布局写回 style.flexBasis。
@@ -69,16 +69,16 @@ function check(ok, name, extra) {
       rightBasis: document.querySelector('.md-right').style.flexBasis
     };
   });
-  check(reg.hasWb && reg.panels && reg.panels.outline && reg.panels.right && reg.panels.dock && reg.panels.shelf,
-    '①a 面板注册表：大纲 / 右侧 / 内容浏览器 / 工具架 均已登记');
-  check(reg.panels.outline.resizable && reg.panels.right.resizable && reg.panels.dock.resizable && !reg.panels.shelf.resizable,
-    '①b 可调性正确（shelf 不参与拖拽）');
+  check(reg.hasWb && reg.panels && reg.panels.outline && reg.panels.right && reg.panels.dock,
+    '①a 面板注册表：大纲 / 右侧 / 内容浏览器 均已登记');
+  check(reg.panels.outline.resizable && reg.panels.right.resizable && reg.panels.dock.resizable,
+    '①b 可调性正确（三块面板都参与拖拽）');
   check(reg.gutters.length === 3 &&
     reg.gutters.some((g) => g.id === 'outline' && !g.y) &&
     reg.gutters.some((g) => g.id === 'right' && !g.y) &&
     reg.gutters.some((g) => g.id === 'dock' && g.y),
     '①c 三条分割条：大纲 / 右侧为竖向，内容浏览器为横向');
-  check(reg.commands >= 30, '①d 命令表非空（' + reg.commands + ' 条，含菜单项）');
+  check(reg.commands >= 28, '①d 命令表非空（' + reg.commands + ' 条，含菜单项）');
   check(reg.btns.length === 2 && reg.btns.every((b) => b.w > 0 && b.inside),
     '①e 标题栏折叠按钮未溢出（' + reg.btns.map((b) => b.id + ':' + Math.round(b.w)).join(' / ') + '）');
   check(/^\d+px$/.test(reg.outlineBasis) && /^\d+px$/.test(reg.rightBasis),
@@ -200,10 +200,8 @@ function check(ok, name, extra) {
         name: (document.getElementById('mdWorkspaceName') || {}).textContent || '',
         outline: p.outline.visible,
         right: p.right.visible,
-        shelf: p.shelf.visible,
         dock: p.dock.visible,
-        outlineHidden: document.querySelector('.md-outline').hidden,
-        shelfHidden: document.querySelector('.md-shelf').hidden
+        outlineHidden: document.querySelector('.md-outline').hidden
       };
     };
     API.workspace('wide');
@@ -213,11 +211,11 @@ function check(ok, name, extra) {
     return { wide: wide, model: model };
   });
   check(ws.wide.label === '宽视口' && ws.wide.name === '宽视口' &&
-    !ws.wide.outline && !ws.wide.right && ws.wide.shelf && !ws.wide.dock && ws.wide.outlineHidden && !ws.wide.shelfHidden,
-    '⑦a 切到「宽视口」：两侧收起、工具架保留、内容浏览器收起');
+    !ws.wide.outline && !ws.wide.right && !ws.wide.dock && ws.wide.outlineHidden,
+    '⑦a 切到「宽视口」：两侧收起、内容浏览器收起');
   check(ws.model.label === '建模' && ws.model.name === '建模' &&
-    ws.model.outline && ws.model.right && ws.model.shelf && !ws.model.dock && !ws.model.outlineHidden,
-    '⑦b 切回「建模」：两侧与工具架恢复、内容浏览器仍收起');
+    ws.model.outline && ws.model.right && !ws.model.dock && !ws.model.outlineHidden,
+    '⑦b 切回「建模」：两侧恢复、内容浏览器仍收起');
 
   /* ---------- ⑤ 布局读取（?nostore=1 只禁写不禁读） ---------- */
   await page.evaluate(() => {

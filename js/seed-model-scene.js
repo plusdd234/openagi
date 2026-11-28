@@ -423,16 +423,190 @@
     };
   }
 
+  /* ---------------- 骨架 / 蒙皮资源（v2.5：Tripo 绑定结果） ----------------
+   * 骨架与蒙皮是**资源**，不是节点：节点只引用 meshRef，一个骨架可以被多个网格共用。
+   * 权重是逐顶点的大块数据，序列化成 base64（Int32 / Float32）—— 直接写 JSON 数组
+   * 会让一份 1 万顶点的模型多出几十万个数字。
+   * 全部可选：老文档没有这些字段就当作「没有骨架」，行为与以前完全一致。 */
+  var MAT4_I = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
+
+  function mat4Of(v) {
+    if (!Array.isArray(v) || v.length !== 16) return MAT4_I.slice();
+    var out = new Array(16);
+    for (var i = 0; i < 16; i++) {
+      var x = Number(v[i]);
+      if (!isFinite(x)) return MAT4_I.slice();
+      out[i] = x;
+    }
+    return out;
+  }
+
+  function bytesToB64(u8) {
+    if (!u8 || !u8.length) return '';
+    if (typeof global.btoa === 'function') {
+      var s = '', CH = 8192;
+      for (var i = 0; i < u8.length; i += CH) {
+        s += String.fromCharCode.apply(null, u8.subarray(i, Math.min(i + CH, u8.length)));
+      }
+      return global.btoa(s);
+    }
+    if (typeof Buffer !== 'undefined') return Buffer.from(u8).toString('base64');
+    return '';
+  }
+
+  function b64ToBytes(b64) {
+    var text = String(b64 || '');
+    if (!text) return new Uint8Array(0);
+    if (typeof global.atob === 'function') {
+      var bin = global.atob(text), u8 = new Uint8Array(bin.length);
+      for (var i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
+      return u8;
+    }
+    if (typeof Buffer !== 'undefined') return new Uint8Array(Buffer.from(text, 'base64'));
+    return new Uint8Array(0);
+  }
+
+  function packI32List(list) {
+    if (!Array.isArray(list) || !list.length) return '';
+    var a = new Int32Array(list.length);
+    for (var i = 0; i < list.length; i++) a[i] = Math.round(num(list[i], 0));
+    return bytesToB64(new Uint8Array(a.buffer, a.byteOffset, a.byteLength));
+  }
+
+  function unpackI32List(b64) {
+    var u8 = b64ToBytes(b64);
+    if (!u8.length || u8.length % 4 !== 0) return [];
+    var a = new Int32Array(u8.buffer, u8.byteOffset, u8.byteLength / 4);
+    var out = new Array(a.length);
+    for (var i = 0; i < a.length; i++) out[i] = a[i];
+    return out;
+  }
+
+  function packF32List(list) {
+    if (!Array.isArray(list) || !list.length) return '';
+    var a = new Float32Array(list.length);
+    for (var i = 0; i < list.length; i++) a[i] = num(list[i], 0);
+    return bytesToB64(new Uint8Array(a.buffer, a.byteOffset, a.byteLength));
+  }
+
+  function unpackF32List(b64) {
+    var u8 = b64ToBytes(b64);
+    if (!u8.length || u8.length % 4 !== 0) return [];
+    var a = new Float32Array(u8.buffer, u8.byteOffset, u8.byteLength / 4);
+    var out = new Array(a.length);
+    for (var i = 0; i < a.length; i++) out[i] = a[i];
+    return out;
+  }
+
+  function skeletonOfRaw(raw, index) {
+    var o = isObj(raw) ? raw : {};
+    var jointsIn = Array.isArray(o.joints) ? o.joints : [];
+    var joints = [];
+    jointsIn.forEach(function (j, ji) {
+      if (!isObj(j)) {
+        joints.push({ name: '关节 ' + (ji + 1), parent: -1, transform: transformOf(null), inverseBind: MAT4_I.slice() });
+        return;
+      }
+      var p = Math.round(num(j.parent, -1));
+      if (p < 0 || p >= jointsIn.length || p === ji) p = -1;
+      joints.push({
+        name: str(j.name, '关节 ' + (ji + 1)),
+        parent: p,
+        transform: transformOf(j.transform),
+        inverseBind: mat4Of(j.inverseBind)
+      });
+    });
+    /* 成环 / 悬空父级：沿父链走回自己就断开。宁可降级为根，也不让渲染层死循环。 */
+    for (var i = 0; i < joints.length; i++) {
+      var cur = joints[i].parent, guard = 0;
+      while (cur >= 0 && guard++ <= joints.length) {
+        if (cur === i) { joints[i].parent = -1; break; }
+        cur = joints[cur] ? joints[cur].parent : -1;
+      }
+    }
+    return {
+      id: str(o.id, 'skel-' + (index + 1)),
+      name: str(o.name, '骨架 ' + (index + 1)),
+      nodeId: o.nodeId == null ? '' : String(o.nodeId),
+      joints: joints
+    };
+  }
+
+  function skeletonsOfRaw(raw) {
+    var out = Object.create(null);
+    if (!isObj(raw)) return out;
+    Object.keys(raw).forEach(function (k) {
+      if (!isObj(raw[k])) return;
+      var one = skeletonOfRaw(raw[k], Object.keys(out).length);
+      one.id = str(raw[k].id, k);
+      out[one.id] = one;
+    });
+    return out;
+  }
+
+  function skinOfRaw(raw, meshRef, index) {
+    var o = isObj(raw) ? raw : {};
+    return {
+      meshRef: meshRef,
+      skeleton: str(o.skeleton, ''),
+      /* 允许传入数组（导入当场的文档）或已打包的 base64（从文件读回） */
+      skinIndex: Array.isArray(o.skinIndex) ? packI32List(o.skinIndex) : str(o.skinIndex, ''),
+      skinWeight: Array.isArray(o.skinWeight) ? packF32List(o.skinWeight) : str(o.skinWeight, ''),
+      bindMatrix: mat4Of(o.bindMatrix)
+    };
+  }
+
+  function skinsOfRaw(raw) {
+    var out = Object.create(null);
+    if (!isObj(raw)) return out;
+    Object.keys(raw).forEach(function (k) {
+      if (!isObj(raw[k])) return;
+      out[k] = skinOfRaw(raw[k], k, 0);
+    });
+    return out;
+  }
+
+  function lineageOfRaw(raw) {
+    var out = Object.create(null);
+    if (!isObj(raw)) return out;
+    Object.keys(raw).forEach(function (k) {
+      var o = raw[k];
+      if (!isObj(o)) return;
+      out[k] = {
+        kind: str(o.kind, ''),
+        taskId: str(o.taskId, ''),
+        sourceIds: Array.isArray(o.sourceIds) ? o.sourceIds.map(String) : []
+      };
+    });
+    return out;
+  }
+
+  /* 权重栈（阶段 P1）：这里只做「是不是一份带 layers 的对象」的粗筛，
+   * 层本身的语义由 SeedSkinStack 负责（求值时兜底，坏层直接跳过）。
+   * 不在这里深挖，避免数据层反向依赖计算层。 */
+  function skinStacksOfRaw(raw) {
+    var out = Object.create(null);
+    if (!isObj(raw)) return out;
+    Object.keys(raw).forEach(function (k) {
+      var v = raw[k];
+      if (isObj(v) && Array.isArray(v.layers)) out[k] = clone(v);
+    });
+    return out;
+  }
+
   function nodeOfRaw(raw, index) {
     var n = isObj(raw) ? raw : {};
+    /* 节点类型：mesh 有网格，group 只是变换容器（骨架根 / 空组）。
+     * group 不引用网格，getMesh 对它返回 null —— 渲染层据此只建 pivot、不建实体。 */
+    var type = n.type === 'group' ? 'group' : 'mesh';
     return {
       id: str(n.id, 'obj-' + (index + 1)),
-      type: 'mesh',
+      type: type,
       name: str(n.name, '对象 ' + (index + 1)),
       parent: n.parent == null ? null : String(n.parent),
       transform: transformOf(n.transform),
       visible: n.visible !== false,
-      meshRef: str(n.meshRef, MESH_REF),
+      meshRef: type === 'group' ? '' : str(n.meshRef, MESH_REF),
       /* 资产归属组（可选）：同一个 GLB / 资产导入出来的多个对象按材质名共用一套槽
        * （一套 UV / 一张图是资产本身的事实，不该拆成一对象一份）。
        * 只有同一个 slotGroup 的节点允许共用槽；普通新建 / 组件 / 复制体没有这个字段，
@@ -492,6 +666,12 @@
       /* meshId → 该网格自己用到的材质下标（材质库是文档级，归属是网格级）。
        * 追加资产时导入的材质会整体后移，归属表让每个对象只看到自己的槽。 */
       meshSlots: meshSlotsOfRaw(opts.meshSlots, meshJson, mats.slotNames.length),
+      /* 骨架 / 蒙皮 / 绑定来源（可选）。导入带绑定的模型时由外壳写入；
+       * 普通文档没有这些键，序列化后也不会多出空对象。 */
+      skeletons: skeletonsOfRaw(opts.skeletons),
+      skins: skinsOfRaw(opts.skins),
+      lineage: lineageOfRaw(opts.lineage),
+      skinStacks: skinStacksOfRaw(opts.skinStacks),
       historyBoundary: {
         undoPersisted: false,
         loadedAtRevision: Math.max(0, Math.round(num(opts.historyBoundary && opts.historyBoundary.loadedAtRevision, rev.current))),
@@ -525,6 +705,7 @@
       if (!Array.isArray(meshSlots[id])) meshSlots[id] = usedSlotsOfMeshJson(mm.map[id]);
     });
     nodes.forEach(function (n) {
+      if (n.type !== 'mesh') return;
       if (!n.materialSlots.length) n.materialSlots = slotNamesFor({ materials: mats }, meshSlots[n.meshRef] || []);
     });
     var actId = str(raw.activeNodeId, '');
@@ -535,6 +716,34 @@
     /* 关卡（v2.3，对标 Unreal 的 World/Level）：老文档没有 levels = 全部对象都在主关卡。
      * 悬空引用在这里清掉（节点删了关卡还挂着 id），一个节点只归属一个关卡。 */
     var levels = levelsOfRaw(raw.levels, nodes);
+
+    /* v2.4 场景图：parent 必须是真实节点、不能自指、不能成环。
+     * 非法引用一律降级为根节点（保住数据，不猜用户意图）。 */
+    normalizeParents(nodes);
+
+    /* v2.5 骨架 / 蒙皮 / 绑定来源：资源只认「网格存在 + 骨架存在」的组合，
+     * 悬空条目直接丢弃 —— 留着它只会在渲染时让整只模型变成静态网格，更难查。 */
+    var nodeMap = Object.create(null);
+    nodes.forEach(function (n) { nodeMap[n.id] = n; });
+    var skeletons = skeletonsOfRaw(raw.skeletons);
+    Object.keys(skeletons).forEach(function (sid) {
+      var sk = skeletons[sid];
+      var owner = sk.nodeId ? nodeMap[sk.nodeId] : null;
+      if (!owner || owner.type !== 'group') sk.nodeId = '';
+    });
+    var skins = skinsOfRaw(raw.skins);
+    Object.keys(skins).forEach(function (ref) {
+      var sk = skins[ref];
+      if (!mm.map[ref] || !skeletons[sk.skeleton]) { delete skins[ref]; return; }
+      if (!sk.skinIndex || !sk.skinWeight) { delete skins[ref]; return; }
+    });
+    var lineage = lineageOfRaw(raw.lineage);
+    Object.keys(lineage).forEach(function (id) { if (!nodeMap[id]) delete lineage[id]; });
+    var skinStacks = skinStacksOfRaw(raw.skinStacks);
+    Object.keys(skinStacks).forEach(function (ref) {
+      /* 没有网格或没有蒙皮时，权重栈无处可挂，直接丢弃 */
+      if (!mm.map[ref] || !skins[ref]) delete skinStacks[ref];
+    });
 
     return {
       schemaVersion: SCHEMA_VERSION,
@@ -550,6 +759,10 @@
       materials: mats,
       meshSlots: meshSlots,
       levels: levels,
+      skeletons: skeletons,
+      skins: skins,
+      lineage: lineage,
+      skinStacks: skinStacks,
       historyBoundary: {
         undoPersisted: false,
         loadedAtRevision: Math.max(0, Math.round(num(raw.historyBoundary && raw.historyBoundary.loadedAtRevision, rev.current))),
@@ -911,6 +1124,9 @@
 
   function meshIdOfNode(doc, node) {
     if (!doc) return null;
+    /* 组节点没有网格。不能回退到「第一个网格」—— 否则点选空组时
+     * 视口会把别的对象的叠加层 / 属性面板当成它的。 */
+    if (node && node.type === 'group') return null;
     if (node && node.meshRef && isObj(doc.meshes) && doc.meshes[node.meshRef]) return node.meshRef;
     return meshIds(doc)[0] || null;
   }
@@ -940,6 +1156,164 @@
     if (!n) return null;
     doc.activeNodeId = n.id;
     return n;
+  }
+
+  /* ---------------- 场景图（v2.4）：父子层级 ----------------
+   * 铁律：
+   *   · 只存局部变换，世界变换由祖先链现算（不缓存第二份真相）；
+   *   · parent 必须指向真实节点、不能自指、不能成环；
+   *   · 层级只影响显示 / 拾取 / 导出的矩阵，不改任何网格数据；
+   *   · 关卡（levels）是平铺集合，和层级正交，不参与父子计算。 */
+
+  function normalizeParents(nodes) {
+    if (!Array.isArray(nodes)) return;
+    var byId = Object.create(null);
+    nodes.forEach(function (n) { if (n && n.id) byId[n.id] = n; });
+    nodes.forEach(function (n) {
+      if (!n) return;
+      var p = n.parent == null ? '' : String(n.parent);
+      if (!p || p === n.id || !byId[p]) { n.parent = null; return; }
+      /* 成环：从父节点往上走，若回到自己就断开这一条 */
+      var cur = byId[p], guard = 0;
+      while (cur && guard++ <= nodes.length) {
+        if (cur.id === n.id) { n.parent = null; return; }
+        cur = cur.parent && byId[cur.parent] ? byId[cur.parent] : null;
+      }
+    });
+  }
+
+  function childrenOf(doc, id) {
+    if (!doc || !Array.isArray(doc.nodes)) return [];
+    var pid = id == null || id === '' ? null : String(id);
+    return doc.nodes.filter(function (n) { return (n.parent || null) === pid; });
+  }
+
+  /* 祖先链：最近的在最前 */
+  function ancestorIds(doc, id) {
+    var out = [], cur = nodeById(doc, id), guard = 0;
+    while (cur && cur.parent && guard++ <= (doc.nodes ? doc.nodes.length : 0)) {
+      var p = nodeById(doc, cur.parent);
+      if (!p) break;
+      out.push(p.id);
+      cur = p;
+    }
+    return out;
+  }
+
+  /* 子树（含自己），按文档顺序深度优先；自带 visited 防环 */
+  function subtreeIds(doc, id) {
+    if (!doc || !Array.isArray(doc.nodes)) return [];
+    var seen = Object.create(null), out = [];
+    function walk(nid) {
+      if (!nid || seen[nid]) return;
+      var n = nodeById(doc, nid);
+      if (!n) return;
+      seen[nid] = 1;
+      out.push(nid);
+      doc.nodes.forEach(function (c) { if (c.parent === nid) walk(c.id); });
+    }
+    walk(String(id));
+    return out;
+  }
+
+  /* 大纲顺序：根节点按文档顺序，子节点紧跟父节点；父级非法的孤儿当根处理 */
+  function orderedNodes(doc) {
+    if (!doc || !Array.isArray(doc.nodes)) return [];
+    var byId = Object.create(null);
+    doc.nodes.forEach(function (n) { byId[n.id] = n; });
+    var seen = Object.create(null), out = [];
+    function walk(n) {
+      if (!n || seen[n.id]) return;
+      seen[n.id] = 1;
+      out.push(n);
+      doc.nodes.forEach(function (c) {
+        if (c.parent === n.id && !seen[c.id]) walk(c);
+      });
+    }
+    doc.nodes.forEach(function (n) {
+      if (!n.parent || !byId[n.parent]) walk(n);
+    });
+    /* 成环等异常：剩下的节点按原顺序补在最后，不能凭空丢对象 */
+    doc.nodes.forEach(function (n) { if (!seen[n.id]) walk(n); });
+    return out;
+  }
+
+  /* 四元数乘法 / 向量旋转：数据层不依赖 THREE，导出与测试都用同一套口径 */
+  function quatMul(a, b) {
+    return [
+      a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1],
+      a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0],
+      a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3],
+      a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2]
+    ];
+  }
+  function rotateVec(q, v) {
+    var x = q[0], y = q[1], z = q[2], w = q[3];
+    var tx = 2 * (y * v[2] - z * v[1]);
+    var ty = 2 * (z * v[0] - x * v[2]);
+    var tz = 2 * (x * v[1] - y * v[0]);
+    return [
+      v[0] + w * tx + (y * tz - z * ty),
+      v[1] + w * ty + (z * tx - x * tz),
+      v[2] + w * tz + (x * ty - y * tx)
+    ];
+  }
+  /* 父变换 ∘ 局部变换（TRS 顺序与 glTF 一致：先缩放、再旋转、再平移） */
+  function composeTransform(p, l) {
+    var s = [p.scale[0] * l.scale[0], p.scale[1] * l.scale[1], p.scale[2] * l.scale[2]];
+    var lp = [l.position[0] * p.scale[0], l.position[1] * p.scale[1], l.position[2] * p.scale[2]];
+    var rp = rotateVec(p.rotation, lp);
+    return {
+      position: [p.position[0] + rp[0], p.position[1] + rp[1], p.position[2] + rp[2]],
+      rotation: quatNorm(quatMul(p.rotation, l.rotation)),
+      scale: s
+    };
+  }
+
+  /* 世界变换：沿祖先链从根往下乘。节点不存在时返回单位变换。 */
+  function worldTransformOf(doc, nodeOrId) {
+    var node = typeof nodeOrId === 'string' ? nodeById(doc, nodeOrId) : nodeOrId;
+    if (!node) return transformOf(null);
+    var chain = [], cur = node, guard = 0;
+    while (cur && guard++ <= (doc.nodes ? doc.nodes.length : 0)) {
+      chain.unshift(cur);
+      cur = cur.parent ? nodeById(doc, cur.parent) : null;
+    }
+    var acc = transformOf(null);
+    chain.forEach(function (n) { acc = composeTransform(acc, transformOf(n.transform)); });
+    return acc;
+  }
+
+  /* 有效可见性：自身和所有祖先都可见才可见（父级隐藏 = 整棵子树隐藏） */
+  function visibleOf(doc, nodeOrId) {
+    var cur = typeof nodeOrId === 'string' ? nodeById(doc, nodeOrId) : nodeOrId;
+    var guard = 0;
+    while (cur && guard++ <= (doc.nodes ? doc.nodes.length : 0)) {
+      if (cur.visible === false) return false;
+      cur = cur.parent ? nodeById(doc, cur.parent) : null;
+    }
+    return true;
+  }
+
+  /* 设定父级：只改 parent，局部变换保持不变（世界位置会随父级变化 —— 与 Maya 的
+   * 「不保留世界位置」一致；需要保持世界位置的补偿由外壳用 THREE 计算后写回 transform）。
+   * 返回 false 表示拒绝：子节点不存在 / 父节点不存在 / 自指 / 会成环。 */
+  function setParent(doc, childId, parentId) {
+    if (!doc) return false;
+    var child = nodeById(doc, childId);
+    if (!child) return false;
+    var pid = parentId == null || parentId === '' ? null : String(parentId);
+    if (pid === child.id) return false;
+    if (pid) {
+      if (!nodeById(doc, pid)) return false;
+      var cur = nodeById(doc, pid), guard = 0;
+      while (cur && guard++ <= (doc.nodes ? doc.nodes.length : 0)) {
+        if (cur.id === child.id) return false;
+        cur = cur.parent ? nodeById(doc, cur.parent) : null;
+      }
+    }
+    child.parent = pid;
+    return true;
   }
 
   /* nodeOf 保留旧签名（一堆调用方靠它取「那个节点」），语义改成「激活节点」 */
@@ -1022,6 +1396,39 @@
     return node;
   }
 
+  /* 通用节点（mesh / group）。group 只承载变换与子树，不引用网格。 */
+  function addNode(doc, opts) {
+    opts = opts || {};
+    if (!doc || !Array.isArray(doc.nodes)) return null;
+    var isGroup = opts.type === 'group';
+    var base = str(opts.id, (isGroup ? 'grp-' : 'obj-') + (doc.nodes.length + 1));
+    var id = base, k = 2;
+    while (nodeById(doc, id)) id = base + '-' + (k++);
+    var src = {};
+    Object.keys(opts).forEach(function (key) { src[key] = opts[key]; });
+    src.id = id;
+    if (isGroup) src.type = 'group';
+    var node = nodeOfRaw(src, doc.nodes.length);
+    doc.nodes.push(node);
+    return node;
+  }
+
+  function addGroupNode(doc, opts) {
+    var o = {};
+    (opts ? Object.keys(opts) : []).forEach(function (k) { o[k] = opts[k]; });
+    o.type = 'group';
+    if (o.transform == null) o.transform = { position: [0, 0, 0], rotation: [0, 0, 0, 1], scale: [1, 1, 1] };
+    return addNode(doc, o);
+  }
+
+  function skeletonOf(doc, id) {
+    return (doc && isObj(doc.skeletons) && doc.skeletons[id]) ? doc.skeletons[id] : null;
+  }
+
+  function skinOf(doc, meshRef) {
+    return (doc && isObj(doc.skins) && doc.skins[meshRef]) ? doc.skins[meshRef] : null;
+  }
+
   function removeNode(doc, id) {
     if (!doc || !Array.isArray(doc.nodes)) return false;
     var removed = null;
@@ -1040,8 +1447,26 @@
         delete doc.meshes[ref];
         delete cacheOf(doc)[ref];
         if (isObj(doc.meshSlots)) delete doc.meshSlots[ref];
+        if (isObj(doc.skins)) delete doc.skins[ref];
+        if (isObj(doc.skinStacks)) delete doc.skinStacks[ref];
       }
     }
+    /* 骨架占用这个节点：骨架与它的蒙皮一起回收，别留下指向已删除节点的资源 */
+    if (isObj(doc.skeletons)) {
+      Object.keys(doc.skeletons).forEach(function (sid) {
+        if (doc.skeletons[sid].nodeId !== id) return;
+        delete doc.skeletons[sid];
+        if (isObj(doc.skins)) {
+          Object.keys(doc.skins).forEach(function (r2) {
+            if (doc.skins[r2].skeleton === sid) {
+              delete doc.skins[r2];
+              if (isObj(doc.skinStacks)) delete doc.skinStacks[r2];
+            }
+          });
+        }
+      });
+    }
+    if (isObj(doc.lineage)) delete doc.lineage[id];
     if (doc.activeNodeId === id) {
       var next = nodesOf(doc)[0] || doc.nodes[0];
       doc.activeNodeId = next ? next.id : '';
@@ -1258,7 +1683,13 @@
       meshSlots: doc.meshSlots || {},
       /* 关卡也是文档结构的一部分（新建 / 移入 / 改名 / 显隐 / 锁定）。
        * 不回滚 levels 的话，撤销「置于关卡」只退对象、留下一只空关卡。 */
-      levels: doc.levels || []
+      levels: doc.levels || [],
+      /* 骨架 / 蒙皮 / 绑定来源同属文档结构：绑定替换要作为单步事务撤销，
+       * 不回滚它们就会出现「节点退回去了、骨架还挂着新绑定」的半截状态。 */
+      skeletons: doc.skeletons || {},
+      skins: doc.skins || {},
+      lineage: doc.lineage || {},
+      skinStacks: doc.skinStacks || {}
     });
   }
 
@@ -1271,6 +1702,10 @@
     if (isObj(snap.revision)) doc.revision = revisionOf(snap.revision);
     if (isObj(snap.meshSlots)) doc.meshSlots = clone(snap.meshSlots);
     if (Array.isArray(snap.levels)) doc.levels = clone(snap.levels);
+    if (isObj(snap.skeletons)) doc.skeletons = clone(snap.skeletons);
+    if (isObj(snap.skins)) doc.skins = clone(snap.skins);
+    if (isObj(snap.lineage)) doc.lineage = clone(snap.lineage);
+    if (isObj(snap.skinStacks)) doc.skinStacks = clone(snap.skinStacks);
     if (!nodeById(doc, doc.activeNodeId)) {
       var next = nodesOf(doc)[0] || doc.nodes[0];
       doc.activeNodeId = next ? next.id : '';
@@ -1291,6 +1726,8 @@
       if (used[k]) return;
       delete doc.meshes[k];
       if (isObj(doc.meshSlots)) delete doc.meshSlots[k];
+      if (isObj(doc.skins)) delete doc.skins[k];
+      if (isObj(doc.skinStacks)) delete doc.skinStacks[k];
       if (c) delete c[k];
     });
   }
@@ -1327,9 +1764,27 @@
      * 「静默不工作」（try/catch 一包，异常变成 null，功能只是消失，不报错）。 */
     nodeById: nodeById,
     nodesOf: nodesOf,
+    /* 场景图（v2.4）：父子层级。只影响变换 / 显示 / 导出，不改网格数据。 */
+    childrenOf: childrenOf,
+    ancestorIds: ancestorIds,
+    subtreeIds: subtreeIds,
+    orderedNodes: orderedNodes,
+    worldTransformOf: worldTransformOf,
+    visibleOf: visibleOf,
+    setParent: setParent,
+    normalizeParents: normalizeParents,
     activeNode: activeNode,
     setActiveNode: setActiveNode,
     addMeshNode: addMeshNode,
+    addNode: addNode,
+    addGroupNode: addGroupNode,
+    /* 骨架 / 蒙皮资源（v2.5）：按 id 取；权重用 base64 打包，读写各一对 */
+    skeletonOf: skeletonOf,
+    skinOf: skinOf,
+    packSkinIndex: packI32List,
+    packSkinWeight: packF32List,
+    unpackSkinIndex: unpackI32List,
+    unpackSkinWeight: unpackF32List,
     removeNode: removeNode,
     addSlot: addSlot,
     renameSlot: renameSlot,

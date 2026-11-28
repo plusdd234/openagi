@@ -35,10 +35,16 @@
     /* 细节面板当前功能页：object / material / modifier / component / render。
      * 页面在底部卡槽里切换，同一时刻只显示一页。 */
     propPage: 'object', outlineQuery: '', showGrid: true, gridHelper: null,
+    /* 骨架叠加：默认显示（导入带骨架的模型后立刻能看到骨头），
+     * 显示菜单可关；与属性页无关，权重页的热力图仍只在权重页出现。 */
+    showBones: true,
     shading: 'shaded', quad: false, quadCams: null, viewName: '透视',
-    /* 视口条上的下拉：灯光预设 / 大纲页签 / 工具架页签 / 面板显隐 */
-    lightingPreset: 'default', outlineTab: 'all', shelfTab: 'poly',
-    panels: { outline: true, right: true, shelf: true },
+    /* 视口条上的下拉：灯光预设 / 大纲页签 / 面板显隐 */
+    lightingPreset: 'default', outlineTab: 'all',
+    /* 大纲的类别筛选（all / mesh / comp / group / view）与折叠状态。
+     * 折叠只影响大纲显示，不写文档；换文档后旧 id 自然失效，不会误折叠新对象。 */
+    outlineCat: 'all', outlineCollapsed: null,
+    panels: { outline: true, right: true },
     /* 工作区预设（建模 / UV / 绘制 / 宽视口）：只改布局与模式，结果仍由工作台持久化 */
     workspace: '建模', wsApplying: false,
     pop: null, popItems: null,
@@ -125,6 +131,17 @@
     soft: { on: false, mode: 'volume', falloff: 'smooth', size: 0.65, custom: null, heatmap: true },
     softDrag: -1, softInfo: { mode: 'volume', radius: 0.65, count: 0 },
     selGroup: null, pickDown: null,
+    /* 骨骼编辑器（P0）：当前骨架 + 选中关节。关节下标只在**同一骨架**内有效，
+     * 切骨架 / 删骨 / 撤销后都可能过期，所以每次渲染都按 joints 长度夹一次。 */
+    rig: { skeleton: '', joint: -1 },
+    /* 权重编辑（P2/P3）：当前目标网格由当前选择决定；paint 开启后左键在视口里刷权重。
+     * stroke 只在该次拖拽期间存在，存开始前的快照用于撤销。 */
+    weight: {
+      joint: -1, paint: false, heat: true, mode: 'add',
+      radius: 48, strength: 0.55, boneRadius: 0.25,
+      source: '', transfer: 1, cleanup: 0, stroke: null,
+      heatObj: null, rigObj: null
+    },
     /* 对象选择的 12 棱包围盒高亮（挂在 scene 上，多选跨 pivot） + 组件预选幽灵 */
     objSelGroup: null, hoverPick: null, hoverAt: 0,
     /* 组件变换：手柄挂在 compPivot 上，拖动时把「世界空间的增量」换算回网格局部坐标 */
@@ -169,7 +186,7 @@
   var ST_GROUPS = {
     view: ['host', 'stage', 'canvas', 'overlay', 'renderer', 'scene', 'camera', 'controls',
       'gizmo', 'doc', 'node', 'mesh', 'pivot', 'running', 'raf', 'resizeObs', 'holdUntil',
-      'frameSig', 'showGrid', 'gridHelper', 'shading', 'quad', 'quadCams', 'viewName',
+      'frameSig', 'showGrid', 'gridHelper', 'showBones', 'shading', 'quad', 'quadCams', 'viewName',
       'isolate', 'lightingPreset', 'edgeLines', 'vertPoints', 'navAlt', 'lights', 'noPick',
       'cube', 'pivots', 'quadCtl', 'quadActive', 'quadMax', 'quadDown', 'quadClick',
       'objSelGroup', 'hoverPick', 'hoverAt'],
@@ -179,7 +196,8 @@
     panel: ['statusEl', 'hudEl', 'uiReady', 'busy', 'statusTimer', 'texOpen', 'menu', 'toolPanel',
       'prefs', 'dock', 'dockBody', 'dockOpen', 'dockLoading', 'dockAssets', 'dockErr',
       'dockThumbs', 'dockToken', 'prim', 'autoName', 'propPage', 'outlineQuery', 'outlineTab',
-      'shelfTab', 'panels', 'pop', 'popItems', 'paintTab', 'hbOpen', 'hbHover', 'hbZones',
+      'outlineCat', 'outlineCollapsed',
+      'panels', 'pop', 'popItems', 'paintTab', 'hbOpen', 'hbHover', 'hbZones',
       'showProps', 'showToolbox',
       'hbPanel', 'pointer']
   };
@@ -333,7 +351,11 @@
       '<rect x="9.4" y="9.4" width="5.2" height="5.2" transform="rotate(45 12 12)" fill="currentColor" stroke="none"/></svg>',
     scale: '<svg viewBox="0 0 24 24"><rect x="3.6" y="3.6" width="16.8" height="16.8" stroke-dasharray="2.6 2.2"/>' +
       '<rect x="3.6" y="13.2" width="7.2" height="7.2" fill="currentColor" stroke="none"/>' +
-      '<path d="m14 10 5.4-5.4M19.4 4.6h-4.2M19.4 4.6v4.2"/></svg>'
+      '<path d="m14 10 5.4-5.4M19.4 4.6h-4.2M19.4 4.6v4.2"/></svg>',
+    quad: '<svg viewBox="0 0 24 24"><rect x="3.2" y="3.2" width="7.4" height="7.4" rx="1"/>' +
+      '<rect x="13.4" y="3.2" width="7.4" height="7.4" rx="1"/>' +
+      '<rect x="3.2" y="13.4" width="7.4" height="7.4" rx="1"/>' +
+      '<rect x="13.4" y="13.4" width="7.4" height="7.4" rx="1" fill="currentColor" stroke="none"/></svg>'
   };
 
   /* 组件模式图标（建模工具箱里那一排）：对象 / 顶点 / 边 / 面 / UV 岛。
@@ -361,6 +383,10 @@
     material: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.2"/><path d="M8.5 8.3a5.3 5.3 0 0 1 3.4-1.5"/><circle cx="9.7" cy="13.4" r="1.1"/><circle cx="14.3" cy="13.4" r="1.1"/></svg>',
     modifier: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h8M16 7h4M4 12h4M12 12h8M4 17h10M18 17h2"/><circle cx="14" cy="7" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="16" cy="17" r="2"/></svg>',
     component: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="m12 3.4 8.6 4.3L12 12 3.4 7.7z"/><path d="m3.4 12 8.6 4.3 8.6-4.3"/><path d="m3.4 16.2 8.6 4.4 8.6-4.4"/></svg>',
+    /* 骨架：一根主干 + 两个分叉关节（加骨 / 改父级都在这一页） */
+    rig: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="4.6" r="2"/><path d="M12 6.6v6.2M12 9.8 6.4 12.6M12 9.8l5.6 2.8"/><circle cx="6.4" cy="12.6" r="1.6"/><circle cx="17.6" cy="12.6" r="1.6"/><circle cx="12" cy="15.4" r="1.6"/><path d="M12 15.4v4"/></svg>',
+    /* 权重：蓝→红渐变条，表示单骨权重热力图 */
+    weight: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="3.2" y="5.4" width="17.6" height="13.2" rx="2"/><path d="M6.6 9.4h10.8M6.6 12h10.8M6.6 14.6h10.8" opacity=".45"/><path d="M3.8 15.4h4.2l2.4-4.8 3 3.4 2.2-5.2 3 6.6" stroke="#d98b3f"/></svg>',
     render: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="3.2" y="4.4" width="17.6" height="15.2" rx="2"/><path d="M3.2 12.6h6.2v7H3.2zM9.4 4.4h6.2v8.2H9.4zM15.6 8.6h5.2v4.6h-5.2z"/></svg>'
   };
 
@@ -370,11 +396,13 @@
       ['material', '材质', '材质：槽位 / 贴图 / AI 材质'],
       ['modifier', '修改器', '修改器：细分 / 镜像 / 加厚'],
       ['component', '组件', '组件：参数与控制器'],
+      ['rig', '骨架', '骨架：关节树 / 加骨 / 改父级 / 静止变换'],
+      ['weight', '权重', '权重：单骨热力图 / 画笔 / 权重层 / 附加骨混合'],
       ['render', '纹理生成', '纹理生成：① 渲染模型结构 → ② AI 生成上色 → ③ 生成纹理']
     ].map(function (p) {
       var on = p[0] === st.propPage;
-      /* component / render 默认隐藏，等 paintParams 按当前对象能力再放出来 */
-      var hide = (p[0] === 'component' || p[0] === 'render') ? ' hidden' : '';
+      /* component / render / rig / weight 默认隐藏，等 paintParams 按当前对象能力再放出来 */
+      var hide = (p[0] === 'component' || p[0] === 'render' || p[0] === 'rig' || p[0] === 'weight') ? ' hidden' : '';
       return '<button type="button" class="md-pdock-b' + (on ? ' on' : '') + '" role="tab"' +
         ' data-md-page="' + p[0] + '" aria-selected="' + (on ? 'true' : 'false') + '"' +
         ' title="' + p[2] + '"' + hide + '>' + PROP_PAGE_ICONS[p[0]] +
@@ -389,6 +417,8 @@
     separate: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.25"><rect x="3" y="6" width="8" height="12" rx="1"/><rect x="13" y="3" width="8" height="18" rx="1" opacity=".55"/><path d="M11.4 12h1.2" stroke-dasharray="1 1.4"/></svg>',
     islandSplit: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.25"><rect x="3" y="3" width="9" height="9" stroke-dasharray="2.4 2"/><rect x="14" y="12" width="7" height="9" opacity=".55"/><path d="M11.8 7.5h5.4v4.2"/><path d="m15.4 9.9 1.8 1.8 1.8-1.8" opacity=".85"/></svg>',
     smooth: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.25"><path d="M4 15c3-7 6-9 8-9s5 2 8 9"/><path d="M4 18.5h16" opacity=".5"/><path d="M6.5 12.5h11" opacity=".5"/></svg>',
+    /* 法线：一条曲面 + 朝外的箭头（统一朝向 / 重算法线） */
+    normals: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.25"><path d="M3.4 17.2c4.4-5.6 12.8-5.6 17.2 0"/><path d="M12 12.6V4.2"/><path d="m8.9 7.3 3.1-3.1 3.1 3.1"/><path d="M6.4 13.6 4.8 10M17.6 13.6l1.6-3.6" opacity=".5"/></svg>',
     boolean: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.25"><circle cx="9" cy="12" r="6"/><circle cx="15" cy="12" r="6" opacity=".7"/><path d="M12 6.9c2.4 1.2 4 3 4 5.1s-1.6 3.9-4 5.1" opacity=".55"/></svg>',
     extrude: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.25"><path d="M4 13.5 12 18l8-4.5"/><path d="M4 16.5 12 21l8-4.5" opacity=".45"/><path d="M12 15V4M8.6 7.4 12 4l3.4 3.4"/></svg>',
     bevel: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.25"><path d="M7 3h8l6 6v8l-4 4H5V7z"/><path d="M15 3v6h6" stroke-dasharray="1.6 1.4"/><path d="M7 3 3 7" opacity=".55"/></svg>',
@@ -402,35 +432,50 @@
     quadDraw: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.25"><path d="M5 5h14v14H5z" stroke-dasharray="3 2.4"/><g fill="#d98b3f" stroke="none"><circle cx="5" cy="5" r="1.8"/><circle cx="19" cy="5" r="1.8"/><circle cx="19" cy="19" r="1.8"/><circle cx="5" cy="19" r="1.8"/></g></svg>',
     array: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.2"><rect x="2.4" y="8.4" width="6.6" height="7.2" rx="1"/><rect x="8.7" y="8.4" width="6.6" height="7.2" rx="1" opacity=".62"/><rect x="15" y="8.4" width="6.6" height="7.2" rx="1" opacity=".34"/><path d="M5.7 6.2v1.4M12 6.2v1.4M18.3 6.2v1.4" opacity=".5"/></svg>',
     subdivOnce: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.2"><rect x="3.5" y="3.5" width="17" height="17"/><path d="M3.5 9.2h17M3.5 14.8h17M9.2 3.5v17M14.8 3.5v17" opacity=".55"/></svg>',
-    dissolve: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.2"><path d="M4 7.2 12 3.6 20 7.2v9.6L12 20.4 4 16.8z"/><path d="M4 7.2 12 11l8-3.8M12 11v9.4" opacity=".4"/><path d="M8.8 11h6.4" stroke="#d98b3f" stroke-width="1.9"/></svg>'
+    dissolve: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.2"><path d="M4 7.2 12 3.6 20 7.2v9.6L12 20.4 4 16.8z"/><path d="M4 7.2 12 11l8-3.8M12 11v9.4" opacity=".4"/><path d="M8.8 11h6.4" stroke="#d98b3f" stroke-width="1.9"/></svg>',
+    /* 骨骼：关节 + 骨段，加骨 / 改父级都用它 */
+    bone: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.25"><circle cx="12" cy="4.4" r="2.1"/><path d="M12 6.5v6.2M12 9.8 6.2 12.4M12 9.8l5.8 2.6"/><circle cx="6.2" cy="12.4" r="1.7"/><circle cx="17.8" cy="12.4" r="1.7"/><circle cx="12" cy="15.3" r="1.7"/><path d="M12 15.3v4.2"/></svg>',
+    /* 权重：热力渐变 + 笔尖 */
+    weightpaint: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.25"><rect x="3" y="4" width="12.6" height="10.4" rx="1.4"/><path d="M2.8 12h4l1.8-3.4 2 4 1.6-2.6 1.6 2" stroke="#d98b3f"/><path d="m14.8 16.2 4.6-4.6a1.7 1.7 0 0 1 2.4 2.4l-4.6 4.6-3.4 1z"/></svg>',
+    /* 烘焙：箭头压进方格 */
+    bakew: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.25"><rect x="3.6" y="12.4" width="16.8" height="7.6" rx="1.2"/><path d="M12 3.6v7.2M9 8l3 3 3-3" stroke="#d98b3f"/><path d="M6.4 16.2h11.2" opacity=".5"/></svg>',
+    /* 附加骨绑定：两段骨 + 权重箭头（人体权重传到衣服 / 飘带） */
+    attach: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.25"><circle cx="7" cy="5.6" r="2"/><path d="m7 7.6 3.2 5.2"/><circle cx="12.4" cy="15.6" r="1.8"/><circle cx="18" cy="17.2" r="2"/><path d="M14.2 15.6c1.4 0 2.2.6 2.6 1.2" opacity=".7"/><path d="M9.2 9.4 15.4 13" stroke="#d98b3f" stroke-dasharray="2 1.6"/></svg>'
   };
 
-  /* 工具架图标：原来这里混着两种东西 —— 文字字形（▣ ◉ ▤ ▭ ◎ ▲ ✦ ◍ ◑ ✑ ◫ ❖ ✷ ◈）
+  /* 基础体与贴图图标：原来这里混着两种东西 —— 文字字形（▣ ◉ ▤ ▭ ◎ ▲ ✦ ◍ ◑ ✑ ◫ ❖ ✷ ◈）
    * 和真 SVG。字形在不同字体里大小/粗细/基线都不一样，和 17px 的 SVG 排在一行时，
-   * 一眼就能看出"这一排没对齐"。这里把整排换成同一套线性 SVG（同 24 视框、同 1.25 描边），
-   * 顺带把"以后接入"的占位也画成图标 —— 占位不等于随便放个符号。 */
-  var SHELF_ICONS = {
+   * 一眼就能看出"这一排没对齐"。这里把整排换成同一套线性 SVG（同 24 视框、同 1.25 描边）。
+   * 只保留真实可用的工具图标：未接入的占位按钮已移除。 */
+  var SHAPE_ICONS = {
     box: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round"><path d="M12 2.9 20.6 7.4v9.2L12 21.1 3.4 16.6V7.4z"/><path d="M3.4 7.4 12 11.9l8.6-4.5M12 11.9v9.2" opacity=".5"/></svg>',
     sphere: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.25"><circle cx="12" cy="12" r="8.7"/><ellipse cx="12" cy="12" rx="3.6" ry="8.7" opacity=".55"/><path d="M3.6 9.2h16.8M3.6 14.8h16.8" opacity=".55"/></svg>',
     cylinder: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.25"><ellipse cx="12" cy="6.2" rx="7" ry="2.9"/><path d="M5 6.2v11.6c0 1.6 3.1 2.9 7 2.9s7-1.3 7-2.9V6.2"/><path d="M5 12c0 1.6 3.1 2.9 7 2.9s7-1.3 7-2.9" opacity=".4"/></svg>',
     plane: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.25"><path d="M2.8 15.4 9.4 5.2h11.8l-6.6 10.2z"/><path d="M6.1 10.3h11.8M9.4 5.2 6.1 15.4M15.2 5.2l-3.3 10.2" opacity=".4"/></svg>',
     torus: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.25"><ellipse cx="12" cy="12" rx="9" ry="6.4"/><ellipse cx="12" cy="12" rx="3.7" ry="2.2" opacity=".6"/><path d="M3.6 9.6c1.9 1.5 5 2.4 8.4 2.4s6.5-.9 8.4-2.4" opacity=".35"/></svg>',
     cone: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.25"><path d="M12 3.2 20 17.6c0 1.6-3.6 2.9-8 2.9s-8-1.3-8-2.9z"/><ellipse cx="12" cy="17.6" rx="8" ry="2.9"/><path d="M8 10.4h8" opacity=".35"/></svg>',
-    retopo: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.25"><path d="M3.4 9.6 8 4.4h12.6l-4.6 5.2z" stroke-dasharray="2.4 2"/><path d="M3.4 9.6v9.8h12.6"/><path d="m16.6 17.4 4.6-5.2" stroke-dasharray="2.4 2" opacity=".6"/><circle cx="6.4" cy="14.4" r="1.3"/><circle cx="12.2" cy="17.6" r="1.3"/></svg>',
     texture: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.25"><rect x="3.2" y="4.4" width="17.6" height="15.2" rx="1.6"/><path d="M3.2 12.6h6.2v7H3.2zM9.4 4.4h6.2v8.2H9.4zM15.6 8.6h5.2v4.6h-5.2z" opacity=".45"/></svg>',
     uv: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.25"><rect x="3" y="3.2" width="18" height="17.6" rx="1.2" stroke-dasharray="2.8 2.2"/><path d="M7 15.6 11.4 6.8h2.2l4.4 8.8" stroke-width="1.5"/><path d="M8.6 12.6h6.8" stroke-width="1.5"/></svg>',
-    projbake: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.25"><path d="M3.4 5.2h10.2v10.2H3.4z" opacity=".75"/><path d="M10.4 18.6h10.2V8.4" opacity=".75"/><path d="M13.4 15.4 18.6 10" stroke-dasharray="2.2 1.8"/><path d="m18.6 13.4-.2-3.6-3.6-.2" stroke-width="1.4"/></svg>',
-    curve: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.25"><path d="M3.6 18.4C6 8 10 18 20.4 6.2"/><circle cx="3.6" cy="18.4" r="1.7"/><circle cx="20.4" cy="6.2" r="1.7"/><path d="M8 9.6 12 6.8M15 12.6l3.6-2.2" opacity=".45" stroke-dasharray="1.6 1.4"/></svg>',
-    surface: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.25"><path d="M3.4 8c6-3.2 11.2-3.2 17.2 0"/><path d="M3.4 16.4c6-3.2 11.2-3.2 17.2 0"/><path d="M3.4 8v8.4M20.6 8v8.4M8.5 6.7v9.4M15.5 6.7v9.4" opacity=".4"/></svg>',
-    anim: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.25"><path d="M3.4 16.4h4.2l4.4-8.8h3.6l4.9 8.8" stroke-dasharray="2.2 1.8"/><path d="M12 19.4v-4.2M9.9 17.3 12 19.4l2.1-2.1" opacity=".55"/><circle cx="7.6" cy="16.4" r="1.5"/><circle cx="16.4" cy="16.4" r="1.5" opacity=".55"/></svg>',
-    render: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.25"><circle cx="12" cy="12" r="4"/><path d="M12 2.6v3.2M12 18.2v3.2M2.6 12h3.2M18.2 12h3.2M5.4 5.4l2.3 2.3M16.3 16.3l2.3 2.3M18.6 5.4l-2.3 2.3M7.7 16.3l-2.3 2.3" opacity=".65"/></svg>',
-    dyn: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.25"><circle cx="12" cy="12" r="2.4"/><ellipse cx="12" cy="12" rx="9.2" ry="4.2" transform="rotate(-32 12 12)"/><ellipse cx="12" cy="12" rx="9.2" ry="4.2" transform="rotate(32 12 12)" opacity=".55"/></svg>',
-    /* 法线：一条曲面 + 朝外的箭头（统一朝向 / 重算法线） */
-    normals: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.25"><path d="M3.4 17.2c4.4-5.6 12.8-5.6 17.2 0"/><path d="M12 12.6V4.2"/><path d="m8.9 7.3 3.1-3.1 3.1 3.1"/><path d="M6.4 13.6 4.8 10M17.6 13.6l1.6-3.6" opacity=".5"/></svg>'
+    projbake: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.25"><path d="M3.4 5.2h10.2v10.2H3.4z" opacity=".75"/><path d="M10.4 18.6h10.2V8.4" opacity=".75"/><path d="M13.4 15.4 18.6 10" stroke-dasharray="2.2 1.8"/><path d="m18.6 13.4-.2-3.6-3.6-.2" stroke-width="1.4"/></svg>'
   };
 
   /* 工具箱面板：Blender 式分组 + 行状按钮（图标 + 名称），和截图一致 */
   var OP_GROUPS = [
+    /* 原来顶部工具架的两组（基础体 / 贴图与 UV）并入建模工具箱：
+     * 与下面的算子共用同一种行按钮，视口不再被一条横栏占掉高度。 */
+    { id: 'prim', title: '基础体', items: [
+      { prim: 'box', label: '立方体', icon: 'box', title: '新建立方体并调尺寸' },
+      { prim: 'sphere', label: '球体', icon: 'sphere', title: '新建球体并调半径 / 段数' },
+      { prim: 'cylinder', label: '圆柱', icon: 'cylinder', title: '新建圆柱并调上下半径 / 段数' },
+      { prim: 'plane', label: '平面', icon: 'plane', title: '新建平面并调宽高' },
+      { prim: 'torus', label: '圆环', icon: 'torus', title: '新建圆环并调主半径 / 管半径' },
+      { prim: 'cone', label: '圆锥', icon: 'cone', title: '新建圆锥并调底半径 / 高' }
+    ] },
+    { id: 'tex', title: '贴图与 UV', items: [
+      { act: 'tex', label: '材质槽', icon: 'texture', title: '材质槽：打开 3D 查看器编辑贴图' },
+      { act: 'uv', label: 'UV 编辑器', icon: 'uv', title: 'UV 编辑器：二维 UV 视图 / 选择 / 变换 / 展开排布' },
+      { act: 'projbake', label: '投射烘焙', icon: 'projbake', title: '投射烘焙：把当前视角的 UV 岛拖到原画上重采样（修 AI 图糊掉的眼睛等细节）' }
+    ] },
     { id: 'mesh', title: '网格', items: [
       { op: 'join', label: '结合', icon: 'join', title: '把大纲中多选的对象合成一个网格' },
       { op: 'separate', label: '分离', icon: 'separate', title: '按连通块拆成多个对象' },
@@ -456,6 +501,13 @@
       { op: 'target-weld', label: '目标焊接', icon: 'targetWeld', title: '选中源点，最后选的点作目标' },
       { op: 'connect', label: '连接', icon: 'connect', title: '沿两个选中点切开共有面' },
       { op: 'quad-draw', label: '四边形绘制', icon: 'quadDraw', title: '按顺序选 4 个顶点生成四边形面' }
+    ] },
+    /* 骨骼与权重：绑定结果仍然落在 doc.skins（渲染 / 导出只认它），这一组只是入口 */
+    { id: 'rig', title: '骨骼', items: [
+      { op: 'rig-edit', label: '编辑骨架', icon: 'bone', title: '打开骨架页：选中关节、加骨 / 删骨 / 改父级 / 改静止姿态' },
+      { op: 'weight-paint', label: '权重绘制', icon: 'weightpaint', title: '打开权重页：选一根骨，在视口左键刷权重（Alt+左键仍是转视角）' },
+      { op: 'rig-attach', label: '附加骨绑定', icon: 'attach', title: '把人体权重传到衣服 / 飘带，再混合附加骨并压低人体干扰' },
+      { op: 'bake-weights', label: '烘焙权重', icon: 'bakew', title: '把权重栈求值结果写回蒙皮（导出与渲染使用）' }
     ] }
   ];
 
@@ -489,8 +541,11 @@
     ].join('');
     var groups = OP_GROUPS.map(function (g) {
       var rows = g.items.map(function (it) {
-        return '<button type="button" class="md-op" data-md-op="' + it.op + '" title="' + esc(it.title) + '">' +
-          '<span class="md-op-i">' + (OP_ICONS[it.icon] || '') + '</span>' +
+        var hook = it.prim ? ' data-md-prim="' + it.prim + '"'
+          : it.act ? ' data-md-act="' + it.act + '"'
+            : ' data-md-op="' + it.op + '"';
+        return '<button type="button" class="md-op"' + hook + ' title="' + esc(it.title) + '">' +
+          '<span class="md-op-i">' + (OP_ICONS[it.icon] || SHAPE_ICONS[it.icon] || '') + '</span>' +
           '<span class="md-op-lb">' + esc(it.label) + '</span></button>';
       }).join('');
       return '<section class="md-sec2 open" data-md-sec="' + g.id + '">' +
@@ -507,14 +562,14 @@
     var host = $('modelDeskHost');
     if (!host) return;
     st.host = host;
-    /* 布局按 Maya 2024 还原：菜单条 / 状态行 / 工具架 / 主区（工具条 + 大纲 + 视口 + 右侧）/ 命令行。
+    /* 布局按 Maya 2024 还原：菜单条 / 状态行 / 主区（工具条 + 大纲 + 视口 + 右侧）/ 命令行。
      * 占位控件一律用 span（title 里写明接入里程碑），能点的才用 button + data-md-*。 */
     host.innerHTML = [
       '<div class="md-app">',
       '  <div class="md-menu">',
       '    <div class="md-menu-brand"><b>The seed</b><span id="mdBrandMode">建模</span></div>',
       /* 编辑器模式开关：整套界面只有这一个真源（st.editor），
-       * 建模模式显示工具架 / 竖条 / 大纲 / 建模工具箱，绘制模式换成笔刷条 + 绘画工具箱。 */
+       * 建模模式显示竖条 / 大纲 / 建模工具箱，绘制模式换成笔刷条 + 绘画工具箱。 */
       '    <div class="md-editorsw" role="group" aria-label="编辑器模式">',
       '      <button type="button" class="md-edbtn on" data-md-editor-btn="model" title="建模模式：基础体、拓扑算子、UV 与材质槽">' +
       '        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M12 2.8 20 7v10l-8 4.2L4 17V7z"/><path d="M4 7l8 4.2L20 7M12 11.2v10"/></svg>' +
@@ -546,26 +601,6 @@
       '      <span class="md-ver">MVP-1</span>',
       '    </div>',
       '  </div>',
-      '  <div class="md-toolbar">',
-      '    <div class="md-tb-left">',
-      /* 工具与变换手柄统一由左侧工具条进入（图标 + 名称 + 快捷键），
-       * 这里只保留坐标 / 吸附这类「设置」，避免同一动作出现两个入口。 */
-      '      <button type="button" class="md-chip" data-md-space="world" id="mdSpace" title="切换世界 / 局部坐标">世界</button>',
-      '      <button type="button" class="md-chip" data-md-act="snap" id="mdSnap" title="吸附：平移 0.05 / 旋转 15° / 缩放 0.1">吸附</button>',
-      '      <span class="md-tbst">对齐：禁用</span>',
-      '      <span class="md-tbst">单位：米</span>',
-      '    </div>',
-      '    <div class="md-tb-right">',
-      '      <button type="button" class="md-act" data-md-act="new">新建</button>',
-      '      <button type="button" class="md-act" data-md-act="open">打开</button>',
-      '      <button type="button" class="md-act primary" data-md-act="save">保存 GLB</button>',
-      '      <button type="button" class="md-act" data-md-act="undo" id="mdUndo">撤销</button>',
-      '      <button type="button" class="md-act" data-md-act="redo" id="mdRedo">重做</button>',
-      '      <span class="md-sep"></span>',
-      '      <button type="button" class="md-act" data-md-act="quad" title="渲染前 / 后 / 左 / 右 四视图">四视图</button>',
-      '      <button type="button" class="md-act" data-md-act="tex" title="打开 3D 查看器编辑贴图">材质槽</button>',
-      '    </div>',
-      '  </div>',
       /* 绘制模式的专用工具条：只在绘制模式出现，替代建模模式里那排变换 / 吸附控件。
        * 这里的大小 / 浓度 / 颜色 / 笔刷都是**同一份 st.paint** 的快捷入口，
        * 由 updatePaintUi() 双向同步，不是第二套状态。 */
@@ -588,51 +623,7 @@
       '    <div class="md-pb-right">',
       '      <button type="button" class="md-act" data-md-act="tex" title="材质槽：管理基础色贴图">材质槽</button>',
       '      <button type="button" class="md-act" data-md-act="uv" title="UV 编辑器：查看 / 排布 UV 岛">UV 编辑器</button>',
-      '    </div>',
-      '  </div>',
-      '  <div class="md-shelf">',
-      '    <div class="md-shelf-tabs">',
-      '      <button type="button" class="md-stab on" data-md-stab="poly">多边形建模</button>',
-      '      <button type="button" class="md-stab" data-md-stab="curve">曲线</button>',
-      '      <button type="button" class="md-stab" data-md-stab="surface">曲面</button>',
-      '      <button type="button" class="md-stab" data-md-stab="anim">动画</button>',
-      '      <button type="button" class="md-stab" data-md-stab="fx">FX</button>',
-      '      <button type="button" class="md-stab" data-md-stab="render">渲染</button>',
-      '      <button type="button" class="md-stab" data-md-stab="dyn">动力学</button>',
-      '    </div>',
-      '    <div class="md-shelf-grid">',
-      '      <span class="md-shelf-note" id="mdShelfNote" hidden></span>',
-      '      <button type="button" class="md-sico" data-shelf="poly" style="--c:#c9a24e" title="立方体：新建并调尺寸" data-md-prim="box">' + SHELF_ICONS.box + '</button>',
-      '      <button type="button" class="md-sico" data-shelf="poly" style="--c:#7fa9d8" title="球体：新建并调半径 / 段数" data-md-prim="sphere">' + SHELF_ICONS.sphere + '</button>',
-      '      <button type="button" class="md-sico" data-shelf="poly" style="--c:#9ec27b" title="圆柱：新建并调上下半径 / 段数" data-md-prim="cylinder">' + SHELF_ICONS.cylinder + '</button>',
-      '      <button type="button" class="md-sico" data-shelf="poly" style="--c:#c98fb3" title="平面：新建并调宽高" data-md-prim="plane">' + SHELF_ICONS.plane + '</button>',
-      '      <button type="button" class="md-sico" data-shelf="poly" style="--c:#e0a13a" title="圆环：新建并调主半径 / 管半径" data-md-prim="torus">' + SHELF_ICONS.torus + '</button>',
-      '      <button type="button" class="md-sico" data-shelf="poly" style="--c:#d8a15a" title="圆锥：新建并调底半径 / 高" data-md-prim="cone">' + SHELF_ICONS.cone + '</button>',
-      /* 分组分隔：二十多个图标连成一条时，用户要靠"数第几个"找工具。
-       * 三条分隔把工具架切成「基础体 / 建模编辑 / 贴图 / 占位」四段。 */
-      '      <span class="md-sico-sep" data-shelf="poly" aria-hidden="true"></span>',
-      '      <button type="button" class="md-sico" data-shelf="poly" style="--c:#b8b8b8" data-md-todo="重新拓扑" data-md-plan="B7" title="重新拓扑：尚未接入（计划表 B7）">' + SHELF_ICONS.retopo + '</button>',
-      '      <button type="button" class="md-sico" data-shelf="poly" style="--c:#8cb6a6" data-md-op="knife" title="多切割：视口拖线切割">' + OP_ICONS.knife + '</button>',
-      '      <button type="button" class="md-sico" data-shelf="poly" style="--c:#d8b06a" data-md-op="target-weld" title="目标焊接：最后选中的点作目标">' + OP_ICONS.targetWeld + '</button>',
-      '      <button type="button" class="md-sico" data-shelf="poly" style="--c:#9aa8c9" data-md-op="bridge" title="桥接：两个同边数面">' + OP_ICONS.bridge + '</button>',
-      '      <button type="button" class="md-sico" data-shelf="poly" style="--c:#c7a0d6" data-md-op="extrude" title="挤出：沿法线挤出选中面">' + OP_ICONS.extrude + '</button>',
-      '      <button type="button" class="md-sico" data-shelf="poly" style="--c:#a8a8a8" data-md-op="bevel" title="倒角：选中面内缩 + 深度">' + OP_ICONS.bevel + '</button>',
-      '      <button type="button" class="md-sico" data-shelf="poly" style="--c:#d98b3f" data-md-op="loopcut" title="环切：沿选中边所在的四边环切分">' + OP_ICONS.loopcut + '</button>',
-      '      <button type="button" class="md-sico" data-shelf="poly" style="--c:#8fc7a8" data-md-op="tris-to-quads" title="三角转四边：成对三角并成四边面">' + OP_ICONS.tris2quads + '</button>',
-      '      <button type="button" class="md-sico" data-shelf="poly" style="--c:#9db4d8" data-md-op="unify-normals" title="统一法线：绕序不一致的面翻成朝外，修纯色黑块">' + OP_ICONS.normals + '</button>',
-      '      <button type="button" class="md-sico" data-shelf="poly" style="--c:#8fb5b8" data-md-op="separate" title="分离（大纲多选后可用结合）">' + OP_ICONS.separate + '</button>',
-      '      <button type="button" class="md-sico" data-shelf="poly" style="--c:#8fb5b8" data-md-op="split-islands" title="拆分岛：把选中的 UV 岛拆成独立对象">' + OP_ICONS.islandSplit + '</button>',
-      '      <button type="button" class="md-sico" data-shelf="poly" style="--c:#c9b27c" data-md-op="smooth" title="平滑：选中顶点或整体">' + OP_ICONS.smooth + '</button>',
-      '      <span class="md-sico-sep" data-shelf="render" aria-hidden="true"></span>',
-      '      <button type="button" class="md-sico" data-shelf="render" style="--c:#c88a8a" data-md-act="tex" title="材质槽 / 纹理：打开 3D 查看器编辑贴图">' + SHELF_ICONS.texture + '</button>',
-      '      <button type="button" class="md-sico" data-shelf="render" style="--c:#9fc0e0" data-md-act="uv" title="UV 编辑器：二维 UV 视图 / 选择 / 变换 / 展开排布">' + SHELF_ICONS.uv + '</button>',
-      '      <button type="button" class="md-sico" data-shelf="render" style="--c:#e0b06a" data-md-act="projbake" title="投射烘焙：把当前视角的 UV 岛拖到原画上重采样（修 AI 图糊掉的眼睛等细节）">' + SHELF_ICONS.projbake + '</button>',
-      '      <span class="md-sico-sep" data-shelf="curve" aria-hidden="true"></span>',
-      '      <button type="button" class="md-sico" data-shelf="curve" style="--c:#d0b080" data-md-todo="曲线工具" data-md-plan="M7" title="曲线工具：尚未接入（计划表 M7）">' + SHELF_ICONS.curve + '</button>',
-      '      <button type="button" class="md-sico" data-shelf="surface" style="--c:#b0b0b0" data-md-todo="曲面放样" data-md-plan="M7" title="曲面放样：尚未接入（计划表 M7）">' + SHELF_ICONS.surface + '</button>',
-      '      <button type="button" class="md-sico" data-shelf="anim" style="--c:#d8a15a" data-md-todo="动画" data-md-plan="M7" title="动画：尚未接入（计划表 M7）">' + SHELF_ICONS.anim + '</button>',
-      '      <button type="button" class="md-sico" data-shelf="render" style="--c:#d8c45a" data-md-todo="渲染设置" data-md-plan="M8" title="渲染设置：尚未接入（计划表 M8）">' + SHELF_ICONS.render + '</button>',
-      '      <button type="button" class="md-sico" data-shelf="dyn" style="--c:#8fa8b6" data-md-todo="动力学" data-md-plan="M8" title="动力学：尚未接入（计划表 M8）">' + SHELF_ICONS.dyn + '</button>',
+      '      <button type="button" class="md-act" data-md-act="projbake" title="投射烘焙：把当前视角的 UV 岛拖到原画上重采样">投射烘焙</button>',
       '    </div>',
       '  </div>',
       '  <div class="md-hb" id="mdHotbox" aria-hidden="true"></div>',
@@ -674,15 +665,26 @@
       '      <button type="button" class="md-tool" data-md-tool="move" title="移动工具（W）">' + TOOL_ICONS.move + '<span class="md-toolname">移动<kbd>W</kbd></span></button>',
       '      <button type="button" class="md-tool" data-md-tool="rotate" title="旋转工具（E）">' + TOOL_ICONS.rotate + '<span class="md-toolname">旋转<kbd>E</kbd></span></button>',
       '      <button type="button" class="md-tool" data-md-tool="scale" title="缩放工具（R）">' + TOOL_ICONS.scale + '<span class="md-toolname">缩放<kbd>R</kbd></span></button>',
+      '      <span class="md-tool-sep"></span>',
+      /* 四视图是显示开关，不是编辑手势：放在竖条底部，属视图类入口 */
+      '      <button type="button" class="md-tool" id="mdQuad" data-md-act="quad" aria-pressed="false" title="四视图：渲染前 / 后 / 左 / 右四视图">' + TOOL_ICONS.quad + '<span class="md-toolname">四视图</span></button>',
       '    </div>',
       '    <aside class="md-outline">',
-      '      <div class="md-panel-h"><span>大纲视图</span><em id="mdOutlineCount">0 个对象</em>' +
+      '      <div class="md-panel-h md-ol-head"><span class="md-ol-title">大纲视图</span><em id="mdOutlineCount">0 个对象</em>' +
       '        <button type="button" class="md-wb-phbtn" data-md-panel="outline" title="折叠 / 展开大纲视图" aria-pressed="true">◧</button></div>',
-      '      <div class="md-otabs"><button type="button" class="md-otab on" data-md-otab="all">显示</button><button type="button" class="md-otab" data-md-otab="hidden">隐藏</button><button type="button" class="md-otab" data-md-otab="levels">关卡</button><button type="button" class="md-otab" data-md-otab="help">帮助</button>' +
-      '        <button type="button" class="md-otab md-otab-add" id="mdAddCompBtn" data-md-act="comp-open" title="添加组件：把现成零件（二次元头模等）并进当前场景">＋ 组件</button></div>',
-      '      <div class="md-osearch"><input id="mdOutlineSearch" type="search" placeholder="按名称搜索节点" autocomplete="off" spellcheck="false"></div>',
+      '      <div class="md-ol-toolbar">',
+      '        <div class="md-osearch" id="mdOutlineSearchWrap">' +
+      '          <span class="md-osearch-i" aria-hidden="true">⌕</span>' +
+      '          <input id="mdOutlineSearch" type="search" placeholder="搜索名称…" autocomplete="off" spellcheck="false">' +
+      '          <button type="button" class="md-osearch-x" id="mdOutlineClear" title="清空搜索">×</button></div>',
+      '        <button type="button" class="md-otab md-otab-add" id="mdAddCompBtn" data-md-act="comp-open" title="添加组件：把现成零件（二次元头模等）并进当前场景">＋ 组件</button>',
+      '      </div>',
+      '      <div class="md-otabs md-ol-tabs" role="tablist">' +
+      '        <button type="button" class="md-otab on" data-md-otab="all">全部</button><button type="button" class="md-otab" data-md-otab="hidden">隐藏</button><button type="button" class="md-otab" data-md-otab="levels">关卡</button><button type="button" class="md-otab" data-md-otab="help">帮助</button></div>',
+      '      <div class="md-ol-filters" id="mdOutlineFilters"></div>',
+      '      <div class="md-ol-cols" id="mdOutlineCols"><span class="md-ol-c-name">名称</span><span class="md-ol-c-type">类型</span><span class="md-ol-c-faces">面数</span></div>',
       '      <div class="md-tree" id="mdOutlineList"></div>',
-      '      <div class="md-hint">F8–F11 切对象 / 顶点 / 边 / 面；大纲 Ctrl 点按加减选、Shift 追加，右键对象可重命名 / 导出所选。</div>',
+      '      <div class="md-ol-foot" id="mdOutlineFoot"></div>',
       '    </aside>',
       '    <div class="md-center">',
       '      <div class="md-vpbar">',
@@ -834,6 +836,12 @@
        * 而「基础体」面板 min-width 420 + 两侧 padding 就撑破了，
        * 表现是面板左半边被视口的 overflow:hidden 裁掉（标题只剩半句、第一个字段看不见）。
        * 对话框本来就该盖住整个窗口，所以参照系必须是 .md-app。 */
+      /* 文件拖放：整窗接收模型文件（GLB / GLTF / OBJ / FBX），走与「置于」同一条追加路径。
+       * 拖入时盖一层虚线遮罩，避免用户以为要拖到某个小方框里。 */
+      '  <div class="md-file-drop" id="mdFileDrop" hidden>',
+      '    <div class="md-file-drop-card"><b>松开导入模型</b><span>GLB / GLTF / OBJ / FBX · 多文件依次并入当前场景</span></div>',
+      '  </div>',
+      '  <input type="file" id="mdImportFile" accept=".glb,.gltf,.obj,.fbx" multiple hidden>',
       '  <div class="md-overlay" id="mdOverlay"></div>',
       '  <div class="md-dock" id="mdDock">',
       '    <div class="md-dock-tabs">',
@@ -878,6 +886,7 @@
     bindCube();
 
     host.addEventListener('click', onClick);
+    host.addEventListener('dblclick', onDblClick);
     host.addEventListener('contextmenu', onContextMenu);
     host.addEventListener('input', onInput);
     host.addEventListener('change', onChange);
@@ -948,6 +957,8 @@
 
     if (MIX) MIX.init();
     setPaintTab(st.paintTab);
+    /* 整窗拖放导入模型文件（GLB / GLTF / OBJ / FBX）；宿主节点盖住整个 App。 */
+    bindFileDrop(host);
     st.uiReady = true;
     /* 工作台内核：面板尺寸 / 分割条 / 命令面板。
      * 它是外壳能力，初始化失败只影响布局工具，不能挡住建模主流程。 */
@@ -1022,13 +1033,6 @@
     var undoBtn = $('mdUndo'), redoBtn = $('mdRedo');
     if (undoBtn) undoBtn.disabled = !st.history.undo.length;
     if (redoBtn) redoBtn.disabled = !st.history.redo.length;
-    var space = $('mdSpace');
-    if (space) {
-      space.textContent = st.space === 'local' ? '局部' : '世界';
-      space.classList.toggle('on', st.space === 'local');
-    }
-    var snap = $('mdSnap');
-    if (snap) snap.classList.toggle('on', st.snap);
     var gridBtn = $('mdGridBtn');
     if (gridBtn) gridBtn.classList.toggle('on', st.showGrid);
     var shadeSel = $('mdShadeSel');
@@ -1037,8 +1041,11 @@
     if (wireChk) wireChk.checked = vfOn('wireframe');
     var shadeBtn = $('mdShadeBtn');
     if (shadeBtn) shadeBtn.classList.toggle('on', st.shading === 'normals');
-    var quadBtn = document.querySelector('.md-act[data-md-act="quad"]');
-    if (quadBtn) quadBtn.classList.toggle('on', st.quad);
+    var quadBtn = $('mdQuad');
+    if (quadBtn) {
+      quadBtn.classList.toggle('on', st.quad);
+      quadBtn.setAttribute('aria-pressed', st.quad ? 'true' : 'false');
+    }
     var isoBtn = $('mdIsolateBtn');
     if (isoBtn) {
       isoBtn.classList.toggle('on', st.isolate);
@@ -1058,9 +1065,6 @@
     });
     document.querySelectorAll('[data-md-otab]').forEach(function (b) {
       b.classList.toggle('on', (b.dataset.mdOtab || 'all') === (st.outlineTab || 'all'));
-    });
-    document.querySelectorAll('[data-md-stab]').forEach(function (b) {
-      b.classList.toggle('on', b.dataset.mdStab === (st.shelfTab || 'poly'));
     });
     /* 组件模式条：五个图标 + 标题右侧的当前模式 + 对象/多组件页签 */
     document.querySelectorAll('.md-mode[data-md-selmode]').forEach(function (b) {
@@ -1106,38 +1110,123 @@
   ];
   var OUTLINE_VIEW = { persp: 'iso', top: 'top', front: 'front', side: 'right' };
 
-  /* B2b：大纲每行是一个**真节点**，行内是「名字 + 类型 + 面数 + 可见性」。
-   * 行高亮跟着 doc.activeNodeId 走（不是 st.selected —— 那是老的单对象下标）。
-   * 面数是**该节点自己的**，不能用 statsNow()（那是激活对象的）。
-   * 父子 / 组 / 拖拽重排是 B2b 的 UI 扩展，先不进来。 */
+  /* ---------------- 大纲视图（Unreal Outliner 式） ----------------
+   * 结构：搜索 + 类别筛选 → 列头（名称 / 类型 / 面数）→ 树 → 底部选择条。
+   * 行是一个 div（行内还有「可见性」「折叠」两颗小按钮，button 不能套 button）。
+   * 行高亮跟着 doc.activeNodeId 走；面数是**该节点自己的**。 */
+  var OUTLINE_CATS = [
+    { k: 'all', label: '全部' },
+    { k: 'mesh', label: '网格' },
+    { k: 'comp', label: '组件' },
+    { k: 'group', label: '组' },
+    { k: 'view', label: '视图' }
+  ];
+
+  function outlineCatOfNode(n) {
+    if (!n) return 'mesh';
+    if (n.type === 'group') return 'group';
+    if (n.comp && n.comp.id) return 'comp';
+    return 'mesh';
+  }
+
+  var OL_EYE_ON = '<svg viewBox="0 0 16 16" width="11" height="11" aria-hidden="true"><path d="M1.7 8S4.3 4.5 8 4.5 14.3 8 14.3 8 11.7 11.5 8 11.5 1.7 8 1.7 8z" fill="none" stroke="currentColor" stroke-width="1.2"/><circle cx="8" cy="8" r="1.8" fill="currentColor"/></svg>';
+  var OL_EYE_OFF = '<svg viewBox="0 0 16 16" width="11" height="11" aria-hidden="true"><path d="M1.7 8S4.3 4.5 8 4.5 14.3 8 14.3 8 11.7 11.5 8 11.5 1.7 8 1.7 8z" fill="none" stroke="currentColor" stroke-width="1.2" opacity=".5"/><path d="M3.2 12.8 12.8 3.2" stroke="currentColor" stroke-width="1.2" opacity=".8"/></svg>';
+  var OL_CARET = '<svg viewBox="0 0 10 10" width="8" height="8" aria-hidden="true"><path d="M2.6 3.6 5 6l2.4-2.4" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+
+  function paintOutlineFilters(tab, cat, counts) {
+    var box = $('mdOutlineFilters');
+    if (!box) return;
+    box.hidden = (tab === 'levels' || tab === 'help');
+    if (box.hidden) { box.innerHTML = ''; return; }
+    box.innerHTML = OUTLINE_CATS.map(function (c) {
+      return '<button type="button" class="md-ol-chip' + (cat === c.k ? ' on' : '') + '"' +
+        ' data-md-ocat="' + c.k + '" title="只显示「' + esc(c.label) + '」类对象">' +
+        esc(c.label) + '<b>' + (counts[c.k] || 0) + '</b></button>';
+    }).join('');
+  }
+
+  function paintOutlineCols(show) {
+    var cols = $('mdOutlineCols');
+    if (cols) cols.hidden = !show;
+  }
+
+  /* 底部选择条：Ctrl 多选后直接导出 / 存场景。放在 #mdOutlineList 内并 sticky 到底部，
+   * 列表滚动时仍然可见。 */
+  function outlineFootHtml(selN) {
+    return '<div class="md-ol-foot"><span class="md-ol-selinfo">' +
+      (selN ? '已选 <b>' + selN + '</b> 个' : '未选择对象') + '</span>' +
+      '<div class="md-oselops">' +
+      '<button type="button" class="md-ol-fbtn" data-md-act="osel-all" title="选中大纲里的全部对象">全选</button>' +
+      '<button type="button" class="md-ol-fbtn" data-md-act="osel-none"' + (selN ? '' : ' disabled') + '>清空</button>' +
+      '<button type="button" class="md-ol-fbtn primary" data-md-act="osel-export"' + (selN ? '' : ' disabled') +
+      ' title="把选中的对象导出为一份独立 GLB">导出所选（' + selN + '）</button>' +
+      '<button type="button" class="md-ol-fbtn" data-md-act="save" title="保存整个场景到资产库">存场景</button>' +
+      '</div></div>';
+  }
+
   function paintOutline() {
     var list = $('mdOutlineList');
     if (!list || !st.doc) return;
     if (!st.nodeIds) st.nodeIds = [];
     var q = String(st.outlineQuery || '').trim().toLowerCase();
     var tab = st.outlineTab || 'all';
+    var cat = st.outlineCat || 'all';
+    var selN = (st.nodeIds || []).length;
     var countEl = $('mdOutlineCount');
     if (countEl) countEl.textContent = st.doc.nodes.length + ' 个对象';
+    var wrap = $('mdOutlineSearchWrap');
+    if (wrap) wrap.classList.toggle('has-q', !!q);
+
+    var ordered = SeedModel.Scene.orderedNodes(st.doc);
+    var counts = { all: ordered.length + FAKE_OUTLINE.length, mesh: 0, comp: 0, group: 0, view: FAKE_OUTLINE.length };
+    ordered.forEach(function (n) { counts[outlineCatOfNode(n)]++; });
+    paintOutlineFilters(tab, cat, counts);
+    paintOutlineCols(tab !== 'levels' && tab !== 'help');
+
     if (tab === 'help') {
-      list.innerHTML = '<div class="md-note">显示：列出相机与全部对象<br>隐藏：只看隐藏对象<br>关卡：分组管理对象（显隐 / 锁定 / 单关导出）<br>多选：Ctrl / Cmd 点按加减选，Shift 追加；右键对象行可重命名或导出所选。</div>';
+      list.innerHTML = '<div class="md-note">全部：列出相机与全部对象<br>隐藏：只看隐藏对象<br>关卡：分组管理对象（显隐 / 锁定 / 单关导出）<br>类别：按网格 / 组件 / 组 / 视图筛选列表<br>多选：Ctrl / Cmd 点按加减选，Shift 追加；右键对象行可重命名或导出所选。<br>快捷键：F2 重命名，F8–F11 切对象 / 顶点 / 边 / 面。</div>' + outlineFootHtml(selN);
       return;
     }
     if (tab === 'levels') {
-      list.innerHTML = paintLevelsPanel();
+      list.innerHTML = paintLevelsPanel() + outlineFootHtml(selN);
       return;
     }
-    var rows = tab === 'all' ? FAKE_OUTLINE.filter(function (f) {
-      return !q || f.name.toLowerCase().indexOf(q) >= 0;
-    }).map(function (f) {
-      var vk = f.type === '视图' ? OUTLINE_VIEW[f.name] : null;
-      return '<button type="button" class="md-part-row fake' + (vk ? ' view' : '') + '"' +
-        (vk ? ' data-md-view="' + vk + '" title="切换到 ' + esc(f.name) + ' 视图"' : ' disabled') + '>' +
-        '<i class="' + (f.type === '视图' ? 'md-vicon' : 'md-ficon') + '"></i>' +
-        '<span class="md-part-id">' + esc(f.name) + '</span>' +
-        '<span class="md-part-shape">' + esc(f.type) + '</span>' +
-        '</button>';
-    }).join('') : '';
-    rows += st.doc.nodes.map(function (n) {
+
+    /* 折叠：orderedNodes 是深度优先，父节点收起后跳过比它深的后续节点，
+     * 遇到同层 / 更浅的节点时自然恢复。 */
+    var collapsed = st.outlineCollapsed || (st.outlineCollapsed = Object.create(null));
+    var visible = [];
+    var skipBelow = -1;
+    ordered.forEach(function (n) {
+      var depth = SeedModel.Scene.ancestorIds(st.doc, n.id).length;
+      if (skipBelow >= 0 && depth > skipBelow) return;
+      skipBelow = -1;
+      visible.push({ n: n, depth: depth });
+      if (collapsed[n.id]) skipBelow = depth;
+    });
+
+    var rows = '';
+    if (tab === 'all' && (cat === 'all' || cat === 'view')) {
+      rows += FAKE_OUTLINE.filter(function (f) {
+        return !q || f.name.toLowerCase().indexOf(q) >= 0;
+      }).map(function (f) {
+        var vk = f.type === '视图' ? OUTLINE_VIEW[f.name] : null;
+        return '<button type="button" class="md-part-row fake' + (vk ? ' view' : '') + '"' +
+          ' style="--md-dep:0"' +
+          (vk ? ' data-md-view="' + vk + '" title="切换到 ' + esc(f.name) + ' 视图"' : ' disabled') + '>' +
+          '<span class="md-ocaret-w"></span><span class="md-oe-w"></span>' +
+          '<i class="' + (f.type === '视图' ? 'md-vicon' : 'md-ficon') + '"></i>' +
+          '<span class="md-part-id">' + esc(f.name) + '</span>' +
+          '<span class="md-part-shape">' + esc(f.type) + '</span>' +
+          '<em></em>' +
+          '</button>';
+      }).join('');
+    }
+
+    rows += visible.map(function (it) {
+      var n = it.n;
+      var kind = outlineCatOfNode(n);
+      if (cat !== 'all' && cat !== kind) return '';
       if (q && String(n.name).toLowerCase().indexOf(q) < 0) return '';
       var vis = n.visible !== false;
       if (tab === 'hidden' && vis) return '';
@@ -1148,13 +1237,11 @@
       } catch (e) {}
       var isAct = n.id === st.doc.activeNodeId;
       var inMulti = st.nodeIds && st.nodeIds.indexOf(n.id) >= 0;
-      /* 带组件身份的节点要和普通网格分开：图标换组件图标、第三列写「组件」。
-       * 第三列不写零件名 —— 名称列已经是 def.name 了（添加时自动命名），再写一遍只是重复。
-       * 组件源被删 / 改名时回落成 id 原文，**不能画成空白**：空白和「本来没有组件」
-       * 长得一样，用户只会以为这个对象坏了。 */
+      /* 带组件身份的节点要和普通网格分开：图标换组件图标、类型列写「组件」。
+       * 组件源被删 / 改名时回落成 id 原文，**不能画成空白**。 */
       var cid = (n.comp && n.comp.id) ? String(n.comp.id) : '';
       var cdef = cid ? componentDefById(cid) : null;
-      var kindTxt = vis ? (cid ? '组件' : '网格') : '隐藏';
+      var kindTxt = !vis ? '隐藏' : (kind === 'group' ? '组' : (cid ? '组件' : '网格'));
       var tip = cid ? '组件：' + (cdef ? cdef.name : cid + '（组件源未加载）') : '';
       /* 关卡徽标：子关卡对象在对象行标出归属（主关卡不标，省视觉噪音） */
       var lvId = SeedModel.Scene.nodeLevelId(st.doc, n.id);
@@ -1166,29 +1253,109 @@
             esc(lv.name.slice(0, 4)) + (lv.locked ? ' 🔒' : '') + '</b>';
         }
       }
-      return '<button type="button" class="md-part-row' + (cid ? ' comp' : '') +
+      var kids = 0;
+      try { kids = SeedModel.Scene.childrenOf(st.doc, n.id).length; } catch (e) { kids = 0; }
+      var isCol = !!collapsed[n.id];
+      return '<div class="md-part-row' + (cid ? ' comp' : '') +
+        (kind === 'group' ? ' isgroup' : '') +
         (isAct ? ' sel' : '') + (inMulti && !isAct ? ' multi' : '') + (vis ? '' : ' off') +
-        '" data-md-node="' + esc(n.id) + '"' +
+        (isCol ? ' collapsed' : '') +
+        '" style="--md-dep:' + it.depth + '" data-md-node="' + esc(n.id) + '"' +
         (cid ? ' data-md-comp-row="' + esc(cid) + '"' : '') +
         (tip ? ' title="' + esc(tip) + '"' : '') + '>' +
-        '<i class="' + (cid ? 'md-cicon' : 'md-nicon') + '"></i>' +
+        '<span class="md-ocaret-w">' +
+          (kids ? '<button type="button" class="md-ocaret' + (isCol ? ' closed' : '') +
+            '" data-md-ocare="' + esc(n.id) + '" title="' + (isCol ? '展开' : '收起') + '子对象">' + OL_CARET + '</button>' : '') +
+        '</span>' +
+        '<button type="button" class="md-oe' + (vis ? '' : ' off') + '" data-md-oe="' + esc(n.id) +
+          '" title="' + (vis ? '隐藏对象' : '显示对象') + '">' + (vis ? OL_EYE_ON : OL_EYE_OFF) + '</button>' +
+        '<i class="' + (cid ? 'md-cicon' : (kind === 'group' ? 'md-gicon' : 'md-nicon')) + '"></i>' +
         '<span class="md-part-id">' + esc(n.name) + '</span>' +
         '<span class="md-part-shape">' + esc(kindTxt) + '</span>' +
         lvTag +
         '<em>' + faces + ' 面</em>' +
-        '</button>';
+        '</div>';
     }).join('');
+
     var body = rows || '<div class="md-note">' + (tab === 'hidden' ? '没有隐藏对象' : '没有匹配的节点') + '</div>';
-    /* 选择工具条：多选后导出所选 / 保存整个场景，避免去菜单里绕 */
-    var selN = (st.nodeIds || []).length;
-    var opsRow = '<div class="md-lvops md-oselops">' +
-      '<button type="button" class="md-lvop" data-md-act="osel-all" title="选中大纲里的全部对象">全选</button>' +
-      '<button type="button" class="md-lvop" data-md-act="osel-none"' + (selN ? '' : ' disabled') + '>清空</button>' +
-      '<button type="button" class="md-lvop" data-md-act="osel-export"' + (selN ? '' : ' disabled') +
-      ' title="把选中的对象导出为一份独立 GLB">导出所选（' + selN + '）</button>' +
-      '<button type="button" class="md-lvop" data-md-act="save" title="保存整个场景到资产库">保存场景</button>' +
-      '</div>';
-    list.innerHTML = opsRow + body;
+    list.innerHTML = body + outlineFootHtml(selN);
+  }
+
+  /* 行内改名：双击名称 / F2 / 右键「重命名…」都走这里。
+   * 不用 window.prompt —— Electron 桌面端没有 prompt（调用直接返回 undefined），
+   * 右键改名会静默失败。输入框直接替换名称 span，回车提交、Esc 取消、失焦提交。 */
+  function beginInlineRename(nodeId) {
+    if (!st.doc) return false;
+    var node = SeedModel.Scene.nodeById(st.doc, nodeId);
+    if (!node) return false;
+    var rows = document.querySelectorAll('#mdOutlineList [data-md-node]');
+    var row = null;
+    for (var i = 0; i < rows.length; i++) {
+      if (rows[i].dataset.mdNode === String(nodeId)) { row = rows[i]; break; }
+    }
+    if (!row) return false;
+    var span = row.querySelector('.md-part-id');
+    if (!span || row.querySelector('.md-orename')) return false;
+    var oldName = String(node.name || '');
+    var input = document.createElement('input');
+    input.type = 'text';
+    input.className = 'md-orename';
+    input.value = oldName;
+    input.spellcheck = false;
+    span.style.display = 'none';
+    span.parentNode.insertBefore(input, span.nextSibling);
+    var done = false;
+    function finish(ok) {
+      if (done) return;
+      done = true;
+      var v = String(input.value || '').trim();
+      if (input.parentNode) input.parentNode.removeChild(input);
+      span.style.display = '';
+      if (!ok || !v || v === oldName) { paintOutline(); return; }
+      var before = snap();
+      if (!SeedModel.Scene.renameNode(st.doc, nodeId, v)) {
+        setStatus('对象改名失败：名称不能为空', true);
+        paintOutline();
+        return;
+      }
+      pushHistory(before, snap(), '重命名对象');
+      paintOutline();
+      updateChrome();
+      setStatus('对象已改名为「' + node.name + '」');
+    }
+    input.addEventListener('keydown', function (e) {
+      e.stopPropagation();
+      if (e.key === 'Enter') { e.preventDefault(); finish(true); }
+      else if (e.key === 'Escape') { e.preventDefault(); finish(false); }
+    });
+    input.addEventListener('blur', function () { finish(true); });
+    input.focus();
+    input.select();
+    return true;
+  }
+
+  /* 折叠 / 展开大纲里的某个父节点（只影响显示） */
+  function toggleOutlineCollapse(nodeId) {
+    var c = st.outlineCollapsed || (st.outlineCollapsed = Object.create(null));
+    if (c[nodeId]) delete c[nodeId]; else c[nodeId] = 1;
+    paintOutline();
+  }
+
+  /* 大纲行内的可见性开关：走 docEdit，和菜单 / 快捷键里的显隐是同一条路径 */
+  function toggleNodeVisible(nodeId) {
+    if (!st.doc) return false;
+    var node = SeedModel.Scene.nodeById(st.doc, nodeId);
+    if (!node) return false;
+    var willHide = node.visible !== false;
+    var ok = OBJOPS.docEdit(willHide ? '隐藏对象' : '显示对象', function () {
+      node.visible = !willHide;
+      return true;
+    });
+    if (ok) {
+      paintOutline();
+      setStatus(willHide ? '已隐藏「' + node.name + '」' : '已显示「' + node.name + '」');
+    }
+    return ok;
   }
 
   /* ---------------- 大纲右键菜单 ----------------
@@ -1199,21 +1366,55 @@
     if (el && el.parentNode) el.parentNode.removeChild(el);
   }
 
+  /* 右键「重命名…」也走行内编辑：Electron 没有 window.prompt，
+   * 原来的实现会静默失败（prompt 返回 undefined）。 */
   function renameNodePrompt(nodeId) {
-    if (!st.doc) return false;
-    var n = SeedModel.Scene.nodeById(st.doc, nodeId);
-    if (!n) return false;
-    var nm = window.prompt('对象名称：', n.name || '');
-    if (nm == null) return false;
-    var before = snap();
-    if (!SeedModel.Scene.renameNode(st.doc, nodeId, nm)) {
-      if (String(nm).trim()) setStatus('对象改名失败：名称不能为空', true);
-      return false;
+    return beginInlineRename(nodeId);
+  }
+
+  /* 轻量文本输入框，替代 window.prompt（关卡改名用；对象改名走行内编辑）。
+   * 回车提交、Esc / 取消关闭，点确定才写文档。 */
+  function closeAskText() {
+    var el = $('mdAskText');
+    if (el && el.parentNode) el.parentNode.removeChild(el);
+  }
+
+  function askText(title, initial, onOk) {
+    closeAskText();
+    var app = document.querySelector('.md-app');
+    if (!app) return false;
+    var box = document.createElement('div');
+    box.id = 'mdAskText';
+    box.className = 'md-drop md-asktext';
+    box.innerHTML = '<div class="md-mtitle">' + esc(title) + '</div>' +
+      '<input type="text" class="md-asktext-i" spellcheck="false" autocomplete="off">' +
+      '<div class="md-asktext-ops"><button type="button" class="md-asktext-b" data-md-ask="cancel">取消</button>' +
+      '<button type="button" class="md-asktext-b primary" data-md-ask="ok">确定</button></div>';
+    app.appendChild(box);
+    var ar = app.getBoundingClientRect();
+    box.style.left = Math.max(8, Math.round((ar.width - (box.offsetWidth || 220)) / 2)) + 'px';
+    box.style.top = Math.max(8, Math.round(ar.height * 0.32)) + 'px';
+    var input = box.querySelector('.md-asktext-i');
+    input.value = initial == null ? '' : String(initial);
+    var done = false;
+    function finish(ok) {
+      if (done) return;
+      done = true;
+      var v = String(input.value || '').trim();
+      if (box.parentNode) box.parentNode.removeChild(box);
+      if (ok && v) onOk(v);
     }
-    pushHistory(before, snap(), '重命名对象');
-    paintOutline();
-    updateChrome();
-    setStatus('对象已改名为「' + n.name + '」');
+    box.addEventListener('click', function (e) {
+      var b = e.target && e.target.closest ? e.target.closest('[data-md-ask]') : null;
+      if (b) finish(b.dataset.mdAsk === 'ok');
+    });
+    input.addEventListener('keydown', function (e) {
+      e.stopPropagation();
+      if (e.key === 'Enter') { e.preventDefault(); finish(true); }
+      else if (e.key === 'Escape') { e.preventDefault(); finish(false); }
+    });
+    input.focus();
+    input.select();
     return true;
   }
 
@@ -1246,6 +1447,16 @@
       if (act2 === 'rename') renameNodePrompt(nodeId);
       else if (act2 === 'export') exportSelectedGLB();
     });
+  }
+
+  /* 双击大纲行名称 = 行内改名（Unreal / Blender 的通用手势） */
+  function onDblClick(e) {
+    var t = e.target;
+    var row = t && t.closest ? t.closest('#mdOutlineList [data-md-node]') : null;
+    if (!row || !st.doc) return;
+    if (t.closest('.md-oe, .md-ocaret')) return;
+    e.preventDefault();
+    beginInlineRename(String(row.dataset.mdNode));
   }
 
   function onContextMenu(e) {
@@ -1478,8 +1689,9 @@
     if (act === 'rename') {
       var target = S.levelById(st.doc, lvid);
       if (!target) return;
-      var nm = window.prompt('关卡名称：', target.name);
-      if (nm != null && S.levelRename(st.doc, lvid, nm)) paintOutline();
+      askText('关卡名称', target.name, function (nm) {
+        if (S.levelRename(st.doc, lvid, nm)) paintOutline();
+      });
       return;
     }
     if (act === 'vis') {
@@ -1554,6 +1766,22 @@
    * 只改 st.nodeIds 与激活对象；选择集变化 → 组件选择清空（旧 ID 在新网格里没有意义）。 */
   function applyNodeSelection(ids, how, activeHint) {
     if (!st.doc) return false;
+    /* 组节点本身没有几何：选中组 = 选中整棵子树里的网格节点，
+     * 这样点骨架根就能整体移动 / 旋转整只绑定模型。 */
+    var flat = [];
+    (ids || []).forEach(function (id) {
+      id = String(id);
+      var n = SeedModel.Scene.nodeById(st.doc, id);
+      if (n && n.type === 'group') {
+        SeedModel.Scene.subtreeIds(st.doc, id).forEach(function (cid) {
+          var cn = SeedModel.Scene.nodeById(st.doc, cid);
+          if (cn && cn.type !== 'group') flat.push(cid);
+        });
+      } else {
+        flat.push(id);
+      }
+    });
+    ids = flat;
     var nodes = SeedModel.Scene.nodesOf(st.doc);
     var alive = Object.create(null);
     nodes.forEach(function (n) { alive[n.id] = 1; });
@@ -2011,6 +2239,9 @@
       ].join('')],
       ['modifier', modsHtml()],
       ['component', componentSectionHtml()],
+      /* 骨架 / 权重只在「当前对象有蒙皮」时有内容；没有就返回空串，卡槽也隐藏 */
+      ['rig', rigSectionHtml()],
+      ['weight', weightSectionHtml()],
       ['render', renderViewSectionHtml()]
     ];
 
@@ -2024,20 +2255,790 @@
       return '<div class="md-pane" data-md-page-pane="' + p[0] + '"' + (p[0] === pick ? '' : ' hidden') + '>' + p[1] + '</div>';
     }).join('');
     syncPropDock();
+    /* 骨架叠加跟「显示骨骼」开关走，不绑死属性页；权重页的热力图只在权重页出现。
+     * 这样导入 / 打开带骨架的模型后，不用先切到骨架页也能看到骨头。 */
+    if (pick === 'rig' || pick === 'weight') {
+      refreshRigOverlay();
+      refreshWeightHeat();
+    } else if (st.showBones) {
+      refreshRigOverlay();
+      dropOverlay(st.weight.heatObj);
+      st.weight.heatObj = null;
+      requestRender(0);
+    } else {
+      dropOverlay(st.weight.rigObj);
+      st.weight.rigObj = null;
+      dropOverlay(st.weight.heatObj);
+      st.weight.heatObj = null;
+      requestRender(0);
+    }
     if (pick === 'render') mountRenderView();
   }
 
-  /* 卡槽按钮只做显隐与选中态：component / render 跟对象能力走，其余常驻 */
+  /* 卡槽按钮只做显隐与选中态：component / render / rig / weight 跟对象能力走，其余常驻 */
   function syncPropDock() {
     var hasComp = !!(st.node && st.node.comp && st.node.comp.id);
     var isMesh = !!(st.node && st.node.type === 'mesh');
+    var skinned = !!skinnedMeshRef();
     document.querySelectorAll('.md-pdock-b[data-md-page]').forEach(function (b) {
       var id = b.dataset.mdPage;
-      b.hidden = id === 'component' ? !hasComp : (id === 'render' ? !isMesh : false);
+      var hide = id === 'component' ? !hasComp
+        : id === 'render' ? !isMesh
+        : (id === 'rig' || id === 'weight') ? !skinned
+        : false;
+      b.hidden = hide;
       var on = id === st.propPage;
       b.classList.toggle('on', on);
       b.setAttribute('aria-selected', on ? 'true' : 'false');
     });
+  }
+
+  /* ---------------- 骨架 / 权重编辑器（P0 / P2 / P3） ----------------
+   * 数据层在 js/seed-rig-edit.js（骨骼增删 / 改父级 / 权重画笔）与
+   * js/seed-skin-stack.js（权重层求值 / 烘焙）。这里只做四件事：
+   *   ① 属性页 HTML；② 把操作落到文档并进历史；③ 视口骨骼与热力图叠加；④ 画笔拾取。
+   * 权重层永远是「配方」，doc.skins 永远是「烘焙结果」——渲染和导出只读后者。 */
+
+  function sceneApi() { return global.SeedModel && global.SeedModel.Scene; }
+  function rigApi() { return global.SeedRigEdit; }
+  function stackApi() { return global.SeedSkinStack; }
+  function clamp01(v) { var n = Number(v); return isFinite(n) ? (n < 0 ? 0 : (n > 1 ? 1 : n)) : 0; }
+
+  /* 当前对象自己就是蒙皮网格时最直接；否则从多选 / 组子树里找第一个带蒙皮的网格。
+   * 骨架页与权重页都靠这个口径，避免「点了组就看不到骨架」。 */
+  function meshRefFocus() {
+    if (!st.doc || !st.node) return '';
+    var own = st.node.meshRef || '';
+    if (own && st.doc.skins && st.doc.skins[own]) return own;
+    var S = sceneApi();
+    var ids = (st.nodeIds && st.nodeIds.length) ? st.nodeIds : [st.node.id];
+    var found = '';
+    ids.forEach(function (id) {
+      if (found || !S) return;
+      var sub = S.subtreeIds ? S.subtreeIds(st.doc, id) : [id];
+      sub.forEach(function (nid) {
+        if (found) return;
+        var nd = S.nodeById(st.doc, nid);
+        if (nd && nd.meshRef && st.doc.skins && st.doc.skins[nd.meshRef]) found = nd.meshRef;
+      });
+    });
+    return found;
+  }
+
+  function skinnedMeshRef() {
+    if (!st.doc || !st.node) return '';
+    var ref = st.node.meshRef || '';
+    return (ref && st.doc.skins && st.doc.skins[ref]) ? ref : '';
+  }
+
+  function nodeIdOfMeshRef(ref) {
+    if (!st.doc) return '';
+    var nodes = st.doc.nodes || [];
+    for (var i = 0; i < nodes.length; i++) {
+      if (nodes[i].meshRef === ref) return nodes[i].id;
+    }
+    return '';
+  }
+
+  function nodeNameOfMeshRef(ref) {
+    if (!st.doc) return ref || '';
+    var nodes = st.doc.nodes || [];
+    for (var i = 0; i < nodes.length; i++) {
+      if (nodes[i].meshRef === ref) return nodes[i].name || ref;
+    }
+    return ref || '';
+  }
+
+  function jointNameOf(skel, i) {
+    var j = skel && skel.joints && skel.joints[i];
+    return j ? (j.name || ('joint ' + i)) : ('joint ' + i);
+  }
+
+  /* 骨架页 / 权重页共用的上下文：当前骨架、蒙皮、可选骨架列表 */
+  function rigPick() {
+    if (!st.doc) return null;
+    var skels = st.doc.skeletons || {};
+    var ids = Object.keys(skels);
+    var ref = meshRefFocus();
+    var skin = (ref && st.doc.skins) ? st.doc.skins[ref] : null;
+    var sid = (st.rig.skeleton && skels[st.rig.skeleton]) ? st.rig.skeleton
+      : (skin && skels[skin.skeleton] ? skin.skeleton : (ids[0] || ''));
+    var skel = sid ? skels[sid] : null;
+    if (!skel) return null;
+    return { ref: ref, skin: skin, sid: sid, skel: skel, ids: ids };
+  }
+
+  /* 权重页始终跟「网格自己的蒙皮骨架」走：骨架页允许手动切骨架查看，
+   * 但权重不能套到另一根骨架的关节下标上。 */
+  function weightPick() {
+    if (!st.doc) return null;
+    var ref = meshRefFocus();
+    var skin = (ref && st.doc.skins) ? st.doc.skins[ref] : null;
+    if (!skin) return null;
+    var skel = (st.doc.skeletons || {})[skin.skeleton];
+    if (!skel) return null;
+    return { ref: ref, skin: skin, sid: skin.skeleton, skel: skel };
+  }
+
+  function rigJoint(skel) {    var n = skel && skel.joints ? skel.joints.length : 0;
+    var j = Math.round(Number(st.rig.joint));
+    if (!(j >= 0 && j < n)) j = n ? 0 : -1;
+    st.rig.joint = j;
+    return j;
+  }
+
+  function weightJoint(skel) {
+    var n = skel && skel.joints ? skel.joints.length : 0;
+    var j = Math.round(Number(st.weight.joint));
+    if (!(j >= 0 && j < n)) j = n ? 0 : -1;
+    st.weight.joint = j;
+    return j;
+  }
+
+  function rigNum(kind, axis, value, step) {
+    var v = Number(value);
+    if (!isFinite(v)) v = 0;
+    return '<input class="md-rig-num" type="number" step="' + step + '"' +
+      ' data-md-rigtrs="' + kind + '" data-md-rigaxis="' + axis + '"' +
+      ' value="' + (Math.round(v * 1000) / 1000) + '">';
+  }
+
+  function rigSectionHtml() {
+    var R = rigPick();
+    if (!R || !R.ref) return '';
+    var Rg = rigApi();
+    var joints = R.skel.joints || [];
+    var j = rigJoint(R.skel);
+    var rows = '';
+    joints.forEach(function (jt, i) {
+      var depth = 0, p = jt.parent, guard = 0;
+      while (p >= 0 && joints[p] && guard++ < 64) { depth++; p = joints[p].parent; }
+      rows += '<button type="button" class="md-rig-j' + (i === j ? ' on' : '') + '"' +
+        ' data-md-rigjoint="' + i + '" style="padding-left:' + (8 + Math.min(depth, 12) * 11) + 'px">' +
+        '<i class="md-rig-dot"></i><span>' + esc(jt.name || ('joint ' + i)) + '</span><em>' + i + '</em></button>';
+    });
+    if (!rows) rows = '<div class="md-note">这根骨架没有关节，点「＋ 子骨」建第一根。</div>';
+    var cur = joints[j] || null;
+    var tr = (cur && cur.transform) || {};
+    var pos = tr.position || [0, 0, 0];
+    var scl = tr.scale || [1, 1, 1];
+    var deg = [0, 0, 0];
+    if (cur && THREE) {
+      var q = tr.rotation || [0, 0, 0, 1];
+      var e = new THREE.Euler().setFromQuaternion(new THREE.Quaternion().fromArray(q));
+      deg = [e.x, e.y, e.z].map(function (v) { return Math.round(v * 180 / Math.PI * 10) / 10; });
+    }
+    var parentOpts = '<option value="-1"' + ((!cur || cur.parent == null || cur.parent < 0) ? ' selected' : '') + '>（根）</option>';
+    joints.forEach(function (jt, i) {
+      if (i === j) return;
+      parentOpts += '<option value="' + i + '"' + (cur && cur.parent === i ? ' selected' : '') + '>' +
+        esc(jt.name || ('joint ' + i)) + '</option>';
+    });
+    var skelSel = '';
+    if (R.ids.length > 1) {
+      skelSel = '<label class="md-row1"><span>骨架</span><select data-md-rigskel="1">' +
+        R.ids.map(function (id) {
+          return '<option value="' + esc(id) + '"' + (id === R.sid ? ' selected' : '') + '>' +
+            esc((R.skel && R.skel.name) || id) + '</option>';
+        }).join('') + '</select></label>';
+    }
+    return '<div class="md-sec">' +
+      '<div class="md-h2">骨架</div>' +
+      '<div class="md-sec-b">' +
+      skelSel +
+      '<div class="md-rig-meta">网格 <b>' + esc(nodeNameOfMeshRef(R.ref)) + '</b> · ' + joints.length + ' 关节' +
+        (Rg ? '' : ' · <span class="md-warn">骨骼编辑模块未加载</span>') + '</div>' +
+      '<div class="md-rig-tree">' + rows + '</div>' +
+      '<div class="md-rig-ops">' +
+        '<button type="button" class="md-uvbtn" data-md-rig="add">＋ 子骨</button>' +
+        '<button type="button" class="md-uvbtn" data-md-rig="del">删除骨</button>' +
+      '</div>' +
+      (cur ? (
+        '<label class="md-row1"><span>名称</span><input type="text" data-md-rigname="1" value="' + esc(cur.name || ('joint ' + j)) + '"></label>' +
+        '<div class="md-rig-grid">' +
+          '<span>位置</span>' + rigNum('position', 0, pos[0], 0.01) + rigNum('position', 1, pos[1], 0.01) + rigNum('position', 2, pos[2], 0.01) +
+          '<span>旋转</span>' + rigNum('rotation', 0, deg[0], 1) + rigNum('rotation', 1, deg[1], 1) + rigNum('rotation', 2, deg[2], 1) +
+          '<span>缩放</span>' + rigNum('scale', 0, scl[0], 0.01) + rigNum('scale', 1, scl[1], 0.01) + rigNum('scale', 2, scl[2], 0.01) +
+        '</div>' +
+        '<label class="md-row1"><span>父级</span><select data-md-rigparent="1">' + parentOpts + '</select></label>'
+      ) : '') +
+      '<div class="md-note">旋转单位是度（XYZ 欧拉）；改完静止姿态会重算 inverseBind。' +
+        '删骨时子骨上提并保持世界位置，蒙皮里指向该骨的下标会自动重映射。</div>' +
+      '</div></div>';
+  }
+
+  var WEIGHT_LAYER_NAME = { base: '基础权重', transfer: '人体传递', addBones: '附加骨', mask: '遮罩' };
+
+  function weightLayerRows(stack) {
+    var layers = (stack && stack.layers) || [];
+    if (!layers.length) return '<div class="md-note">还没有权重层：默认直接使用导入蒙皮。</div>';
+    return layers.map(function (l) {
+      var off = l.enabled === false;
+      return '<div class="md-wl-row">' +
+        '<button type="button" class="md-wl-eye' + (off ? '' : ' on') + '" data-md-wlon="' + esc(l.id) + '"' +
+          ' title="' + (off ? '启用这一层' : '停用这一层') + '">' + (off ? '○' : '✓') + '</button>' +
+        '<span class="md-wl-nm"><b>' + esc(l.name || WEIGHT_LAYER_NAME[l.kind] || l.kind) + '</b>' +
+          '<em>' + esc(WEIGHT_LAYER_NAME[l.kind] || l.kind) + '</em></span>' +
+        '<input class="md-wl-op" type="range" min="0" max="1" step="0.05" value="' +
+          (isFinite(Number(l.opacity)) ? Number(l.opacity) : 1) + '" data-md-wlop="' + esc(l.id) + '" title="层强度">' +
+        (l.kind === 'base' ? '' : '<button type="button" class="md-wl-x" data-md-wldel="' + esc(l.id) + '" title="删除这一层">✕</button>') +
+        '</div>';
+    }).join('');
+  }
+
+  function weightSectionHtml() {
+    var R = weightPick();
+    if (!R || !R.ref || !R.skel) return '';
+    var S = sceneApi();
+    var Rig = rigApi();
+    var joints = R.skel.joints || [];
+    var j = weightJoint(R.skel);
+    var mesh = S ? S.getMesh(st.doc, { meshRef: R.ref, type: 'mesh' }) : null;
+    var count = mesh ? Math.floor((mesh.positions || []).length / 3) : 0;
+    var bones = joints.map(function (jt, i) {
+      return '<button type="button" class="md-wbone' + (i === j ? ' on' : '') + '" data-md-wjoint="' + i + '">' +
+        '<i></i><span>' + esc(jt.name || ('joint ' + i)) + '</span></button>';
+    }).join('');
+    var others = Object.keys(st.doc.skins || {}).filter(function (r) {
+      return r !== R.ref && st.doc.meshes && st.doc.meshes[r];
+    });
+    var src = st.weight.source && others.indexOf(st.weight.source) >= 0 ? st.weight.source : (others[0] || '');
+    st.weight.source = src;
+    var srcOpts = others.length
+      ? others.map(function (r) {
+        return '<option value="' + esc(r) + '"' + (r === src ? ' selected' : '') + '>' + esc(nodeNameOfMeshRef(r)) + '</option>';
+      }).join('')
+      : '<option value="">（没有其它蒙皮网格）</option>';
+    var stack = st.doc.skinStacks && st.doc.skinStacks[R.ref];
+    var mode = st.weight.mode;
+    return '<div class="md-sec">' +
+      '<div class="md-h2">权重</div>' +
+      '<div class="md-sec-b">' +
+      '<div class="md-rig-meta">网格 <b>' + esc(nodeNameOfMeshRef(R.ref)) + '</b> · ' + count + ' 点 · ' +
+        joints.length + ' 关节' + (Rig ? '' : ' · <span class="md-warn">权重模块未加载</span>') + '</div>' +
+      '<div class="md-wbone-list">' + (bones || '<div class="md-note">这根骨架没有关节。</div>') + '</div>' +
+      '<div class="md-wcard">' +
+        '<div class="md-wcard-h">画笔 <em>' + (st.weight.paint ? '左键拖拽涂抹中' : '未开启') + '</em></div>' +
+        '<div class="md-wrow">' +
+          '<button type="button" class="md-uvbtn' + (mode === 'add' ? ' on' : '') + '" data-md-wmode="add">加</button>' +
+          '<button type="button" class="md-uvbtn' + (mode === 'subtract' ? ' on' : '') + '" data-md-wmode="subtract">减</button>' +
+          '<button type="button" class="md-uvbtn' + (mode === 'smooth' ? ' on' : '') + '" data-md-wmode="smooth">平滑</button>' +
+          '<button type="button" class="md-uvbtn' + (st.weight.paint ? ' on' : '') + '" data-md-wpaint="1">' +
+            (st.weight.paint ? '结束画笔' : '开始画笔') + '</button>' +
+        '</div>' +
+        '<label class="md-wsl"><span>半径</span><input type="range" min="8" max="200" step="1" value="' + st.weight.radius + '" data-md-wradius="1"><em>' + Math.round(st.weight.radius) + 'px</em></label>' +
+        '<label class="md-wsl"><span>强度</span><input type="range" min="0.05" max="1" step="0.05" value="' + st.weight.strength + '" data-md-wstr="1"><em>' + Math.round(st.weight.strength * 100) + '%</em></label>' +
+        '<label class="md-wck"><input type="checkbox" data-md-wheat="1"' + (st.weight.heat ? ' checked' : '') + '><span>热力图</span></label>' +
+        '<div class="md-note">画笔改的是当前权重层的求值结果（有层时先改基础层）；Alt + 左键仍是转视角。</div>' +
+      '</div>' +
+      '<div class="md-wcard">' +
+        '<div class="md-wcard-h">附加骨绑定</div>' +
+        '<label class="md-row1"><span>人体</span><select data-md-wsource="1">' + srcOpts + '</select></label>' +
+        '<label class="md-row1"><span>骨半径</span><input type="number" min="0.01" max="5" step="0.01" value="' + st.weight.boneRadius + '" data-md-wbone="1"></label>' +
+        '<label class="md-wsl"><span>传递</span><input type="range" min="0" max="1" step="0.05" value="' + st.weight.transfer + '" data-md-wtransfer="1"><em>' + Math.round(st.weight.transfer * 100) + '%</em></label>' +
+        '<label class="md-wsl"><span>去人体</span><input type="range" min="0" max="1" step="0.05" value="' + st.weight.cleanup + '" data-md-wcleanup="1"><em>' + Math.round(st.weight.cleanup * 100) + '%</em></label>' +
+        '<div class="md-wrow">' +
+          '<button type="button" class="md-wide" data-md-wattach="1">生成并混合</button>' +
+          '<button type="button" class="md-uvbtn" data-md-wflat="1" title="把当前求值结果写回基础层并清空其它层">压平</button>' +
+        '</div>' +
+        '<div class="md-note">附加骨取「权重」页选中的关节（当前：<b>' + esc(jointNameOf(R.skel, j)) + '</b>）。' +
+          '「生成并混合」= 人体最近表面传递 + 附加骨距离权重 + 按比例压低其它骨。</div>' +
+      '</div>' +
+      '<div class="md-wcard">' +
+        '<div class="md-wcard-h">权重层 <em>求值 → 烘焙写入蒙皮</em></div>' +
+        weightLayerRows(stack) +
+        '<div class="md-wrow">' +
+          '<button type="button" class="md-uvbtn" data-md-wadd="transfer" title="从「人体」网格按最近表面传权重">＋ 传递</button>' +
+          '<button type="button" class="md-uvbtn" data-md-wadd="addBones" title="用当前选中的骨做附加骨">＋ 附加骨</button>' +
+          '<button type="button" class="md-uvbtn" data-md-wadd="mask" title="压低除当前骨以外的权重">＋ 遮罩</button>' +
+        '</div>' +
+        '<div class="md-wrow">' +
+          '<button type="button" class="md-wide" data-md-wbake="1">烘焙到蒙皮</button>' +
+          '<button type="button" class="md-uvbtn" data-md-wreset="1" title="丢弃权重层，回到导入蒙皮">重置</button>' +
+        '</div>' +
+        '<div class="md-note">层越靠下越后应用；停用 / 删除层后同样会重新求值并烘焙。</div>' +
+      '</div>' +
+      '</div></div>';
+  }
+
+  /* ---------- 视口叠加：骨骼线 + 关节 + 单骨热力图 ---------- */
+
+  function dropOverlay(obj) {
+    if (!obj) return;
+    if (obj.parent) obj.parent.remove(obj);
+    obj.traverse(function (o) {
+      if (o.geometry) { try { o.geometry.dispose(); } catch (e) {} }
+      if (o.material) { try { o.material.dispose(); } catch (e) {} }
+    });
+  }
+
+  /* 骨架坐标是模型根空间；叠加层必须挂在同一空间的 pivot 上，否则会被网格节点
+   * 自己的变换再乘一次。沿节点链找根 pivot，找不到再退回当前 pivot / 场景。 */
+  function rigHostPivot(ref) {
+    var S = sceneApi();
+    var id = nodeIdOfMeshRef(ref);
+    var root = id, guard = 0;
+    while (root && S && guard++ < 64) {
+      var nd = S.nodeById(st.doc, root);
+      if (!nd || !nd.parent) break;
+      root = nd.parent;
+    }
+    return (root && st.pivots[root]) || st.pivot || st.scene;
+  }
+
+  function refreshRigOverlay() {
+    dropOverlay(st.weight.rigObj);
+    st.weight.rigObj = null;
+    if (!THREE || !st.doc || !st.doc.skeletons) return;
+    var R = rigPick();
+    if (!R || !R.ref || !R.skel) return;
+    var Rg = rigApi();
+    if (!Rg || typeof Rg.worldPositions !== 'function') return;
+    var pts = Rg.worldPositions(R.skel);
+    if (!pts || !pts.length) return;
+    var host = rigHostPivot(R.ref);
+    if (!host) return;
+    var g = new THREE.Group();
+    g.userData.mdPart = 'rigov';
+    var segs = [];
+    R.skel.joints.forEach(function (jt, i) {
+      var p = jt.parent;
+      if (p == null || p < 0 || !pts[p] || !pts[i]) return;
+      segs.push(pts[p][0], pts[p][1], pts[p][2], pts[i][0], pts[i][1], pts[i][2]);
+    });
+    if (segs.length) {
+      var lg = new THREE.BufferGeometry();
+      lg.setAttribute('position', new THREE.Float32BufferAttribute(segs, 3));
+      g.add(new THREE.LineSegments(lg, new THREE.LineBasicMaterial({
+        color: 0xe0a64a, transparent: true, opacity: 0.85, depthTest: false
+      })));
+    }
+    var flat = [];
+    pts.forEach(function (p) { flat.push(p[0], p[1], p[2]); });
+    var pg = new THREE.BufferGeometry();
+    pg.setAttribute('position', new THREE.Float32BufferAttribute(flat, 3));
+    g.add(new THREE.Points(pg, new THREE.PointsMaterial({
+      color: 0xe0a64a, size: 7, sizeAttenuation: false, depthTest: false
+    })));
+    var j = rigJoint(R.skel);
+    if (j >= 0 && pts[j]) {
+      var hg = new THREE.BufferGeometry();
+      hg.setAttribute('position', new THREE.Float32BufferAttribute([pts[j][0], pts[j][1], pts[j][2]], 3));
+      g.add(new THREE.Points(hg, new THREE.PointsMaterial({
+        color: 0x38bdf8, size: 12, sizeAttenuation: false, depthTest: false
+      })));
+    }
+    g.renderOrder = 6;
+    host.add(g);
+    st.weight.rigObj = g;
+  }
+
+  /* 骨架叠加的全局开关（显示菜单 / 导入后自动打开）。没有骨架时什么也不画。 */
+  function toggleBones(on) {
+    st.showBones = typeof on === 'boolean' ? on : !st.showBones;
+    if (st.showBones) {
+      refreshRigOverlay();
+    } else {
+      dropOverlay(st.weight.rigObj);
+      st.weight.rigObj = null;
+    }
+    requestRender(0);
+    setStatus(st.showBones ? '骨架已显示' : '骨架已隐藏');
+  }
+
+  function refreshWeightHeat() {
+    dropOverlay(st.weight.heatObj);
+    st.weight.heatObj = null;
+    if (!THREE || !st.doc || st.propPage !== 'weight' || !st.weight.heat) return;
+    var R = weightPick();
+    if (!R || !R.ref || !R.skin || !R.skel) return;
+    var S = sceneApi();
+    var Rig = rigApi();
+    var SS = stackApi();
+    if (!S || !Rig) return;
+    var mesh = S.getMesh(st.doc, { meshRef: R.ref, type: 'mesh' });
+    if (!mesh) return;
+    var rows = Rig.weightRows(st.doc, R.ref);
+    if (!rows || !rows.weight || !rows.weight.length) return;
+    var res = (st.doc.skinStacks && st.doc.skinStacks[R.ref] && SS) ? SS.evaluate(st.doc, R.ref) : null;
+    var index = res ? res.index : rows.index;
+    var weight = res ? res.weight : rows.weight;
+    var n = Math.min(Math.floor((mesh.positions || []).length / 3), Math.floor(weight.length / 4));
+    if (!n) return;
+    var j = weightJoint(R.skel);
+    var pos = new Float32Array(n * 3), col = new Float32Array(n * 3);
+    for (var v = 0; v < n; v++) {
+      pos[v * 3] = mesh.positions[v * 3];
+      pos[v * 3 + 1] = mesh.positions[v * 3 + 1];
+      pos[v * 3 + 2] = mesh.positions[v * 3 + 2];
+      var w = 0;
+      for (var k = 0; k < 4; k++) {
+        if (index[v * 4 + k] === j) w += weight[v * 4 + k];
+      }
+      w = clamp01(w);
+      /* 蓝（无影响）→ 黄（半权重）→ 红（完全绑定），比单纯蓝红更容易读中间值 */
+      var r, gg, b;
+      if (w < 0.5) { var t1 = w / 0.5; r = 0.18 + 0.72 * t1; gg = 0.38 + 0.36 * t1; b = 0.72 - 0.5 * t1; }
+      else { var t2 = (w - 0.5) / 0.5; r = 0.9; gg = 0.74 - 0.5 * t2; b = 0.22 - 0.06 * t2; }
+      col[v * 3] = r; col[v * 3 + 1] = gg; col[v * 3 + 2] = b;
+    }
+    var host = rigHostPivot(R.ref);
+    if (!host) return;
+    var geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    geo.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+    var pts = new THREE.Points(geo, new THREE.PointsMaterial({
+      size: 5, sizeAttenuation: false, vertexColors: true,
+      transparent: true, opacity: 0.9, depthTest: true, depthWrite: false
+    }));
+    pts.userData.mdPart = 'wheat';
+    pts.renderOrder = 5;
+    host.add(pts);
+    st.weight.heatObj = pts;
+  }
+
+  /* ---------- 操作：骨骼 ---------- */
+
+  function afterRigEdit(before, label) {
+    pushHistory(before, snap(), label || '骨骼编辑');
+    rebuildModel(true);
+    paintAll();
+  }
+
+  function rigAction(act) {
+    var R = rigPick();
+    var Rg = rigApi();
+    if (!R || !R.skel) { setStatus('当前对象没有骨架', true); return; }
+    if (!Rg) { setStatus('骨骼编辑模块未加载', true); return; }
+    var j = rigJoint(R.skel);
+    var before = snap();
+    var ok = false;
+    if (act === 'add') {
+      var idx = Rg.addJoint(st.doc, R.sid, {
+        name: 'bone ' + (R.skel.joints.length),
+        parent: j,
+        position: [0, j >= 0 ? 0.18 : 0, 0]
+      });
+      if (idx >= 0) {
+        ok = true;
+        st.rig.joint = idx;
+        st.weight.joint = idx;
+        setStatus('已添加关节 ' + idx + '（父级 ' + (j >= 0 ? jointNameOf(R.skel, j) : '根') + '）');
+      }
+    } else if (act === 'del') {
+      if (j < 0) { setStatus('先选中一根骨', true); return; }
+      var name = jointNameOf(R.skel, j);
+      ok = Rg.removeJoint(st.doc, R.sid, j);
+      if (ok) {
+        st.rig.joint = Math.max(0, Math.min(j, R.skel.joints.length - 1));
+        st.weight.joint = -1;
+        setStatus('已删除「' + name + '」，子骨上提并保持世界位置，蒙皮下标已重映射');
+      }
+    }
+    if (!ok) { setStatus('骨骼操作失败（越界 / 会成环）', true); return; }
+    afterRigEdit(before);
+  }
+
+  function rigSetParent(pidx) {
+    var R = rigPick();
+    var Rg = rigApi();
+    if (!R || !Rg) return;
+    var j = rigJoint(R.skel);
+    var before = snap();
+    if (!Rg.setJointParent(st.doc, R.sid, j, pidx)) {
+      setStatus('改父级失败：不能指向自己或自己的子孙', true);
+      paintParams();
+      return;
+    }
+    setStatus('已改父级：' + jointNameOf(R.skel, j) + ' → ' + (pidx >= 0 ? jointNameOf(R.skel, pidx) : '根'));
+    afterRigEdit(before);
+  }
+
+  function rigSetTransform(kind, axis, value) {
+    var R = rigPick();
+    var Rg = rigApi();
+    if (!R || !Rg) return;
+    var j = rigJoint(R.skel);
+    var cur = R.skel.joints[j];
+    if (!cur) return;
+    var tr = cur.transform || {};
+    var patch = {};
+    if (kind === 'rotation') {
+      var q0 = tr.rotation || [0, 0, 0, 1];
+      var e = new THREE.Euler().setFromQuaternion(new THREE.Quaternion().fromArray(q0));
+      var deg = [e.x, e.y, e.z];
+      deg[axis] = Number(value) * Math.PI / 180;
+      if (!isFinite(deg[axis])) return;
+      var q = new THREE.Quaternion().setFromEuler(new THREE.Euler(deg[0], deg[1], deg[2]));
+      patch.rotation = q.toArray();
+    } else {
+      var arr = (tr[kind] || (kind === 'scale' ? [1, 1, 1] : [0, 0, 0])).slice();
+      arr[axis] = Number(value);
+      if (!isFinite(arr[axis])) return;
+      patch[kind] = arr;
+    }
+    var before = snap();
+    if (!Rg.setJointTransform(st.doc, R.sid, j, patch)) { setStatus('关节变换失败', true); return; }
+    afterRigEdit(before, '关节变换');
+  }
+
+  function rigRename(name) {
+    var R = rigPick();
+    var Rg = rigApi();
+    if (!R || !Rg) return;
+    var j = rigJoint(R.skel);
+    var nm = String(name || '').trim();
+    if (!nm) return;
+    var before = snap();
+    if (!Rg.renameJoint(st.doc, R.sid, j, nm)) return;
+    afterRigEdit(before, '关节改名');
+  }
+
+  /* ---------- 操作：权重层 ---------- */
+
+  function applyWeights(ref) {
+    var SS = stackApi();
+    if (!SS || !ref || !st.doc) return false;
+    var res = SS.evaluate(st.doc, ref);
+    if (!res) return false;
+    SS.bake(st.doc, ref);
+    refreshSkinGeo(ref);
+    refreshWeightHeat();
+    requestRender(0);
+    return true;
+  }
+
+  function refreshSkinGeo(ref) {
+    var id = nodeIdOfMeshRef(ref);
+    var child = solidOfPivot(st.pivots[id]);
+    if (!child || !child.geometry || !st.doc.skins[ref]) return;
+    applyRigSkin(child.geometry, st.doc.skins[ref]);
+    if (child.geometry.attributes.skinIndex) child.geometry.attributes.skinIndex.needsUpdate = true;
+    if (child.geometry.attributes.skinWeight) child.geometry.attributes.skinWeight.needsUpdate = true;
+  }
+
+  function weightAddLayer(kind) {
+    var R = weightPick();
+    var SS = stackApi();
+    if (!R || !R.ref) { setStatus('当前对象没有蒙皮网格', true); return; }
+    if (!SS) { setStatus('权重模块未加载', true); return; }
+    var before = snap();
+    var layer = null;
+    if (kind === 'transfer') {
+      var from = st.weight.source;
+      if (!from) { setStatus('没有其它蒙皮网格可传递（先导入人体）', true); return; }
+      layer = SS.addLayer(st.doc, R.ref, {
+        kind: 'transfer', name: '人体传递', from: from, mode: 'replace', opacity: clamp01(st.weight.transfer)
+      });
+      if (layer) setStatus('已添加人体传递：来自「' + nodeNameOfMeshRef(from) + '」');
+    } else if (kind === 'addBones') {
+      var j = weightJoint(R.skel);
+      if (j < 0) { setStatus('先选一根附加骨', true); return; }
+      layer = SS.addLayer(st.doc, R.ref, {
+        kind: 'addBones', name: '附加骨 · ' + jointNameOf(R.skel, j), mode: 'add', opacity: 1,
+        bones: [{ joint: j, radius: Math.max(0.01, Number(st.weight.boneRadius) || 0.25), falloff: 'smooth' }]
+      });
+    } else if (kind === 'mask') {
+      var jj = weightJoint(R.skel);
+      var bones = [];
+      for (var i = 0; i < (R.skel.joints || []).length; i++) if (i !== jj) bones.push(i);
+      layer = SS.addLayer(st.doc, R.ref, {
+        kind: 'mask', name: '去人体干扰', opacity: clamp01(st.weight.cleanup || 0.5), bones: bones,
+        region: { type: 'box', min: [-1e6, -1e6, -1e6], max: [1e6, 1e6, 1e6] }
+      });
+    }
+    if (!layer) { setStatus('权重层添加失败', true); return; }
+    applyWeights(R.ref);
+    paintParams();
+    pushHistory(before, snap(), '权重层');
+  }
+
+  function weightToggleLayer(id) {
+    var R = weightPick();
+    var SS = stackApi();
+    if (!R || !R.ref || !SS) return;
+    var stack = st.doc.skinStacks && st.doc.skinStacks[R.ref];
+    var layer = stack && (stack.layers || []).filter(function (l) { return l.id === id; })[0];
+    if (!layer) return;
+    var before = snap();
+    SS.setLayerEnabled(st.doc, R.ref, id, layer.enabled === false);
+    applyWeights(R.ref);
+    paintParams();
+    pushHistory(before, snap(), '权重层');
+  }
+
+  function weightLayerOpacity(id, value) {
+    var R = weightPick();
+    var SS = stackApi();
+    if (!R || !R.ref || !SS) return;
+    SS.updateLayer(st.doc, R.ref, id, { opacity: clamp01(value) });
+    applyWeights(R.ref);
+  }
+
+  function weightDeleteLayer(id) {
+    var R = weightPick();
+    var SS = stackApi();
+    if (!R || !R.ref || !SS) return;
+    var before = snap();
+    if (!SS.removeLayer(st.doc, R.ref, id)) return;
+    applyWeights(R.ref);
+    paintParams();
+    pushHistory(before, snap(), '删除权重层');
+  }
+
+  /* P3：人体传递 + 附加骨 + 去人体干扰，一次事务完成 */
+  function weightAttachMix() {
+    var R = weightPick();
+    var SS = stackApi();
+    if (!R || !R.ref || !R.skel) { setStatus('当前对象没有蒙皮网格', true); return; }
+    if (!SS) { setStatus('权重模块未加载', true); return; }
+    var from = st.weight.source;
+    if (!from) { setStatus('没有人体网格可传递权重（先导入带骨架的人体）', true); return; }
+    var j = weightJoint(R.skel);
+    if (j < 0) { setStatus('先在权重页选一根附加骨', true); return; }
+    var before = snap();
+    SS.addLayer(st.doc, R.ref, {
+      kind: 'transfer', name: '人体传递', from: from, mode: 'replace', opacity: clamp01(st.weight.transfer)
+    });
+    SS.addLayer(st.doc, R.ref, {
+      kind: 'addBones', name: '附加骨 · ' + jointNameOf(R.skel, j), mode: 'add', opacity: 1,
+      bones: [{ joint: j, radius: Math.max(0.01, Number(st.weight.boneRadius) || 0.25), falloff: 'smooth' }]
+    });
+    var cleanup = clamp01(st.weight.cleanup);
+    if (cleanup > 0) {
+      var human = [];
+      for (var i = 0; i < (R.skel.joints || []).length; i++) if (i !== j) human.push(i);
+      SS.addLayer(st.doc, R.ref, {
+        kind: 'mask', name: '去人体干扰', opacity: cleanup, bones: human,
+        region: { type: 'box', min: [-1e6, -1e6, -1e6], max: [1e6, 1e6, 1e6] }
+      });
+    }
+    applyWeights(R.ref);
+    paintParams();
+    pushHistory(before, snap(), '附加骨绑定');
+    setStatus('附加骨绑定完成：人体传递 ' + Math.round(st.weight.transfer * 100) + '% · 附加骨 ' +
+      jointNameOf(R.skel, j) + ' · 去人体 ' + Math.round(cleanup * 100) + '%');
+  }
+
+  function weightBake() {
+    var R = weightPick();
+    var SS = stackApi();
+    if (!R || !R.ref || !SS) { setStatus('当前对象没有蒙皮网格', true); return; }
+    var before = snap();
+    if (!applyWeights(R.ref)) { setStatus('烘焙失败：权重层没有可用数据', true); return; }
+    paintParams();
+    pushHistory(before, snap(), '烘焙权重');
+    setStatus('权重已烘焙到蒙皮（渲染与导出使用这份结果）');
+  }
+
+  function weightFlatten() {
+    var R = weightPick();
+    var SS = stackApi();
+    if (!R || !R.ref || !SS) return;
+    var before = snap();
+    if (!applyWeights(R.ref)) return;
+    if (st.doc.skinStacks) delete st.doc.skinStacks[R.ref];
+    refreshWeightHeat();
+    paintParams();
+    pushHistory(before, snap(), '压平权重');
+    setStatus('已压平：当前结果成为基础权重，其它层已清空');
+  }
+
+  function weightReset() {
+    var R = weightPick();
+    if (!R || !R.ref || !st.doc.skinStacks) return;
+    var before = snap();
+    delete st.doc.skinStacks[R.ref];
+    refreshWeightHeat();
+    paintParams();
+    pushHistory(before, snap(), '重置权重');
+    setStatus('已丢弃权重层，回到导入蒙皮');
+  }
+
+  /* ---------- 权重画笔：屏幕空间拾取 ---------- */
+
+  function weightPaintOn() {
+    return st.propPage === 'weight' && !!st.weight.paint && !!meshRefFocus();
+  }
+
+  /* 每次落笔前把渲染顶点投到屏幕上缓存：拖拽期间相机不动（左键被画笔占用），
+   * 每帧只需比对屏幕距离，不用重复做矩阵变换。 */
+  function projectedSkin(ref) {
+    var id = nodeIdOfMeshRef(ref);
+    var child = solidOfPivot(st.pivots[id]);
+    if (!child || !child.geometry || !st.camera || !st.canvas) return null;
+    child.updateMatrixWorld(true);
+    var pos = child.geometry.getAttribute('position');
+    if (!pos) return null;
+    var orig = child.geometry.userData && child.geometry.userData.mdOrig;
+    var n = pos.count;
+    var sx = new Float32Array(n), sy = new Float32Array(n);
+    var rect = st.canvas.getBoundingClientRect();
+    var v = new THREE.Vector3();
+    for (var i = 0; i < n; i++) {
+      v.fromBufferAttribute(pos, i).applyMatrix4(child.matrixWorld).project(st.camera);
+      sx[i] = (v.x * 0.5 + 0.5) * rect.width;
+      sy[i] = (-v.y * 0.5 + 0.5) * rect.height;
+    }
+    return { child: child, orig: orig, sx: sx, sy: sy, rect: rect, count: n };
+  }
+
+  function weightStrokeBegin(e) {
+    var ref = meshRefFocus();
+    var R = ref ? weightPick() : null;
+    if (!R || !R.ref) return;
+    var j = weightJoint(R.skel);
+    if (j < 0) { setStatus('先在权重页选一根骨', true); return; }
+    var cache = projectedSkin(R.ref);
+    if (!cache) { setStatus('当前对象没有可绘制的网格', true); return; }
+    st.weight.stroke = { ref: R.ref, joint: j, cache: cache, before: snap(), last: 0, hit: false };
+    st.pickDown = { x: e.clientX, y: e.clientY, weight: true };
+    weightStrokeSample(e);
+  }
+
+  function weightStrokeSample(e) {
+    var s = st.weight.stroke;
+    if (!s) return;
+    var Rig = rigApi();
+    if (!Rig) return;
+    var now = Date.now();
+    /* 16ms 节流：一次拖拽里指针事件可能比帧还密，重复求值只会白烧 CPU */
+    if (now - s.last < 16) return;
+    s.last = now;
+    var rect = s.cache.rect;
+    var px = e.clientX - rect.left, py = e.clientY - rect.top;
+    var radius = Math.max(4, Number(st.weight.radius) || 48);
+    var r2 = radius * radius;
+    var hits = Object.create(null);
+    for (var i = 0; i < s.cache.count; i++) {
+      var dx = s.cache.sx[i] - px, dy = s.cache.sy[i] - py;
+      var d2 = dx * dx + dy * dy;
+      if (d2 > r2) continue;
+      var t = 1 - Math.sqrt(d2) / radius;
+      var f = t * t * (3 - 2 * t);
+      var o = s.cache.orig ? s.cache.orig[i] : i;
+      if (!hits[o] || hits[o] < f) hits[o] = f;
+    }
+    var list = Object.keys(hits).map(function (k) { return { vertex: Number(k), falloff: hits[k] }; });
+    if (!list.length) return;
+    var amount = (Number(st.weight.strength) || 0.5) * (st.weight.mode === 'smooth' ? 0.45 : 0.16);
+    var ok;
+    if (st.weight.mode === 'smooth') {
+      ok = Rig.smoothWeights(st.doc, s.ref, list.map(function (h) { return h.vertex; }), s.joint, amount);
+    } else {
+      ok = Rig.applyWeightStroke(st.doc, s.ref, list, s.joint, amount, st.weight.mode);
+    }
+    if (!ok) return;
+    s.hit = true;
+    applyWeights(s.ref);
+  }
+
+  function weightStrokeEnd() {
+    var s = st.weight.stroke;
+    if (!s) return;
+    st.weight.stroke = null;
+    if (s.hit && s.before) pushHistory(s.before, snap(), '权重绘制');
+    if (s.hit) paintParams();
   }
 
   /* 属性面板里的「组件」区：只有带 comp 身份的节点才有。
@@ -2967,6 +3968,13 @@
     /* 修改器生效时组件编辑会写坏求值缓存：先挡住，别让用户白拖一帧 */
     if (mode !== 'object' && modsBlockComponents()) {
       setStatus('该对象有修改器：先「应用修改器」或删掉修改器，再编辑组件', true);
+      return;
+    }
+    /* 蒙皮网格的顶点权重是按顶点序存的：点 / 边 / 面编辑会改顶点序，
+     * 权重与骨骼的对应关系随之错位，且无法自动恢复 —— 统一挡在模式切换这一层。 */
+    if (mode !== 'object' && st.doc && st.node && st.node.type !== 'group' &&
+        SeedModel.Scene.skinOf(st.doc, st.node.meshRef || 'main')) {
+      setStatus('蒙皮网格不支持顶点 / 边 / 面编辑：会破坏骨骼权重', true);
       return;
     }
     if (mode === 'island' && st.mesh) SeedModel.Mesh.ensureUV(st.mesh);
@@ -4512,7 +5520,7 @@
       setStatus('绘制模式：左键拖动上色 · Shift 拖动模糊 · Alt+左键 / 中键导航 · 右侧可换笔刷与材质槽');
     } else {
       setTbKind('model');
-      setStatus('建模模式：F8–F12 切换对象 / 顶点 / 边 / 面 / UV 岛 · 工具架取基础体与算子');
+      setStatus('建模模式：F8–F12 切换对象 / 顶点 / 边 / 面 / UV 岛 · 右侧工具箱取基础体与算子');
     }
   }
 
@@ -4520,12 +5528,12 @@
    * 专业编辑器的「工作区」= 面板布局 + 编辑器模式 + 相关页签的一键组合。
    * 这里只管套用组合，尺寸与显隐仍交给工作台持久化；手动拖过分割条就标记「自定义」。 */
   var WORKSPACE_PRESETS = {
-    model: { label: '建模', editor: 'model', outline: true, right: true, shelf: true, dock: false, uv: false,
-      sizes: { outline: 210, right: 300, dock: 198 } },
-    uv: { label: 'UV', editor: 'model', outline: false, right: false, shelf: false, dock: false, uv: true },
-    paint: { label: '绘制', editor: 'paint', outline: false, right: true, shelf: false, dock: false, uv: false,
+    model: { label: '建模', editor: 'model', outline: true, right: true, dock: false, uv: false,
+      sizes: { outline: 236, right: 300, dock: 198 } },
+    uv: { label: 'UV', editor: 'model', outline: false, right: false, dock: false, uv: true },
+    paint: { label: '绘制', editor: 'paint', outline: false, right: true, dock: false, uv: false,
       sizes: { right: 300 } },
-    wide: { label: '宽视口', editor: 'model', outline: false, right: false, shelf: true, dock: false, uv: false }
+    wide: { label: '宽视口', editor: 'model', outline: false, right: false, dock: false, uv: false }
   };
 
   function updateWorkspaceLabel(name) {
@@ -4550,7 +5558,6 @@
       setEditor(p.editor);
       setWbPanel(wb, 'outline', p.outline);
       setWbPanel(wb, 'right', p.right);
-      setWbPanel(wb, 'shelf', p.shelf);
       setWbPanel(wb, 'dock', p.dock);
       if (p.sizes) Object.keys(p.sizes).forEach(function (id) { wb.setSize(id, p.sizes[id]); });
       if (p.uv) {
@@ -4571,10 +5578,11 @@
     if (!wb) return '自定义';
     var d = wb.describe().panels;
     var o = d.outline && d.outline.visible, r = d.right && d.right.visible;
-    var s = d.shelf && d.shelf.visible, k = d.dock && d.dock.visible;
-    if (o && r && s && !k) return '建模';
-    if (!o && !r && s && !k) return '宽视口';
-    if (!o && r && !s && !k) return '自定义';
+    var k = d.dock && d.dock.visible;
+    if (st.uv && st.uv.open) return 'UV';
+    if (st.editor === 'paint' && !o && r && !k) return '绘制';
+    if (o && r && !k) return '建模';
+    if (!o && !r && !k) return '宽视口';
     return '自定义';
   }
 
@@ -4685,6 +5693,8 @@
     if (e.button || e.altKey || !st.doc) { st.pickDown = null; return; }
     /* 落手就收掉预选幽灵：点中的元素马上会变成选中态，两个一起画会重影 */
     if (st.hoverPick) clearHoverPick();
+    /* 权重画笔：权重页 + 画笔开启时，左键落手就是刷权重（Alt+左键等仍走上面的导航分支） */
+    if (weightPaintOn()) { weightStrokeBegin(e); return; }
     /* 绘画页签激活时，左键按下就是落笔（工具会话进行中让位给工具，免得抢操作） */
     if (st.tbKind === 'paint' && !st.quad &&
         !(global.SeedTools && global.SeedTools.isLive && global.SeedTools.isLive())) {
@@ -4729,6 +5739,8 @@
     st.pointer.x = e.clientX;
     st.pointer.y = e.clientY;
     brushFollow(e);
+    /* 权重画笔进行中：鼠标移动就是继续涂，不参与框选 / 悬停 */
+    if (st.weight.stroke) { weightStrokeSample(e); return; }
     /* 绘画笔画进行中：每次移动都按 UV 往画布上补一段，忽略选中/手柄逻辑 */
     if (st.tbKind === 'paint' && st.paint.stroke) {
       paintMoveSchedule(e);
@@ -4783,6 +5795,8 @@
     var g = st.gest;
     st.pickDown = null;
     st.gest = null;
+    /* 权重画笔收笔：只在这里进一次历史，拖拽期间只改内存 */
+    if (st.weight.stroke) { weightStrokeEnd(); gestClear(); return; }
     if (d && d.paint) { paintMoveFlush(); paintStrokeEnd(); gestClear(); return; }
     if (!d || e.button || e.altKey || !st.doc || !st.mesh || !st.pivot || !st.camera) { gestClear(); return; }
     if (d.gizmo) { gestClear(); return; }
@@ -5119,8 +6133,7 @@
     /* 灯光开关（A4）用：记下出厂强度，关灯时只留环境光，别把形体照成全黑 */
     st.lights = [ambient, key, fill, rim];
     st.lights.forEach(function (l) { l.userData.mdBaseIntensity = l.intensity; });
-    /* 工具架页签 / 面板显隐 / 照明预设标签在视口就绪时对齐一次 */
-    setShelfTab(st.shelfTab || 'poly');
+    /* 面板显隐 / 照明预设标签在视口就绪时对齐一次 */
     syncPanels();
 
     /* 栅格压暗（V2）：这个 three 构建没开 ColorManagement，GridHelper 顶点色会被当线性值
@@ -6565,12 +7578,92 @@
     return true;
   }
 
+  /* ---------------- 骨架 / 蒙皮渲染（阶段 2） ----------------
+   * 文档里的骨架是纯数据（关节局部 TRS + 逆绑定矩阵），这里现场建 THREE.Bone。
+   * 蒙皮网格的几何已经烘到「骨架根空间」，所以 bindMatrix 用单位矩阵、
+   * bindMode 用 attached：pivot 整体的移动 / 旋转会同时作用到骨骼与网格，
+   * 两者一起变，静止姿态仍然是恒等蒙皮。 */
+  var RIG_MAT4_I = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
+
+  function rigOfNode(node) {
+    var doc = st.doc;
+    if (!doc || !node) return null;
+    var skin = SeedModel.Scene.skinOf(doc, node.meshRef || 'main');
+    if (!skin || !skin.skinIndex || !skin.skinWeight) return null;
+    var skel = SeedModel.Scene.skeletonOf(doc, skin.skeleton);
+    if (!skel || !skel.joints || !skel.joints.length) return null;
+    return { skin: skin, skeleton: skel };
+  }
+
+  /* 把逐顶点权重挂到渲染几何上。buildGeometry 会按 (顶点, UV) 拆渲染顶点，
+   * 所以要用 geo.userData.mdOrig 把权重按原顶点重排；没有 UV 时是恒等映射。 */
+  function applyRigSkin(geo, skin) {
+    var idx = SeedModel.Scene.unpackSkinIndex(skin.skinIndex);
+    var wgt = SeedModel.Scene.unpackSkinWeight(skin.skinWeight);
+    var n = geo.getAttribute('position').count;
+    if (idx.length < n * 4 || wgt.length < n * 4) return false;
+    var orig = geo.userData && geo.userData.mdOrig;
+    var si = new Uint16Array(n * 4);
+    var sw = new Float32Array(n * 4);
+    for (var v = 0; v < n; v++) {
+      var o = orig ? orig[v] : v;
+      for (var k = 0; k < 4; k++) {
+        si[v * 4 + k] = idx[o * 4 + k] || 0;
+        sw[v * 4 + k] = wgt[o * 4 + k] || 0;
+      }
+    }
+    geo.setAttribute('skinIndex', new THREE.Uint16BufferAttribute(si, 4));
+    geo.setAttribute('skinWeight', new THREE.Float32BufferAttribute(sw, 4));
+    return true;
+  }
+
+  function buildRigSkeleton(skel) {
+    var joints = skel.joints || [];
+    var bones = [], inverses = [];
+    for (var i = 0; i < joints.length; i++) {
+      var j = joints[i] || {};
+      var b = new THREE.Bone();
+      b.name = j.name || ('joint ' + i);
+      var t = j.transform || {};
+      b.position.fromArray(t.position || [0, 0, 0]);
+      b.quaternion.fromArray(t.rotation || [0, 0, 0, 1]);
+      b.scale.fromArray(t.scale || [1, 1, 1]);
+      bones.push(b);
+      inverses.push(new THREE.Matrix4().fromArray(j.inverseBind || RIG_MAT4_I));
+    }
+    var roots = [];
+    for (i = 0; i < joints.length; i++) {
+      var p = joints[i] ? joints[i].parent : -1;
+      if (p >= 0 && bones[p]) bones[p].add(bones[i]);
+      else roots.push(bones[i]);
+    }
+    return { skeleton: new THREE.Skeleton(bones, inverses), roots: roots };
+  }
+
   /* 按节点建 pivot：一个对象一个 Group（几何来自它自己的网格，缓存按 mesh.version 复用）
    * 有蒙皮（组件声明了 skin()）就建成 SkinnedMesh —— 眼球是**真的绕关节转**，
    * 不能靠贴图平移（那颗头的虹膜几乎占满眼眶，偏一点就露眼睑）。 */
   function makePivotFor(node, mesh, cache) {
+    /* 组节点（骨架根 / 空组）：只建变换容器，不建实体。子级 pivot 会挂到它下面，
+     * 移动它等于整体移动子树（骨骼 + 蒙皮网格一起走）。 */
+    if (!mesh) {
+      var gp = new THREE.Group();
+      gp.name = (node && node.name ? node.name : '组') + '_pivot';
+      gp.userData.mdNode = node && node.id;
+      gp.userData.mdGroup = true;
+      var gt = (node && node.transform) || {};
+      gp.position.fromArray(gt.position || [0, 0, 0]);
+      gp.quaternion.fromArray(gt.rotation || [0, 0, 0, 1]);
+      gp.scale.fromArray(gt.scale || [1, 1, 1]);
+      gp.visible = !node || node.visible !== false;
+      return gp;
+    }
     var geo = SeedModel.Mesh.buildGeometry(mesh, { cache: cache !== false });
-    var skin = makeSkinFor(node, geo);
+    /* 骨架蒙皮优先：有 skin 资源就不再走组件蒙皮（两者互斥） */
+    var rig = rigOfNode(node);
+    var rigRig = rig ? buildRigSkeleton(rig.skeleton) : null;
+    var skin = rigRig ? null : makeSkinFor(node, geo);
+    if (rigRig) applyRigSkin(geo, rig.skin);
     var compGroups = componentGroupMats(node);
     var mats = fitGroupMaterials(makeMaterials(mesh, node), compGroups);
     /* 眼片位移：只有声明了 eyeSheet() 的组件才挂（头模）。
@@ -6580,8 +7673,15 @@
     applyGazeShader(mats, sheet);
     /* 捏脸：脸型变形器挂在同一批材质上（链在 gaze 的 onBeforeCompile 之后） */
     var shapeU = applyShapeShader(node, mats, compGroups);
-    var child = skin ? new THREE.SkinnedMesh(geo, mats) : new THREE.Mesh(geo, mats);
-    if (skin) {
+    var child = (skin || rigRig) ? new THREE.SkinnedMesh(geo, mats) : new THREE.Mesh(geo, mats);
+    if (rigRig) {
+      /* 几何在骨架根空间、bindMatrix = 单位阵：attached 模式每帧把
+       * bindMatrixInverse 更新成对象世界矩阵的逆，父级整体变换被正确抵消。 */
+      child.bind(rigRig.skeleton, new THREE.Matrix4());
+      child.bindMode = 'attached';
+      child.frustumCulled = false;
+      child.userData.mdRig = true;
+    } else if (skin) {
       /* 真正的一对 bindMatrix / bindMatrixInverse 由 syncSkinBind 按对象的世界矩阵写入
        * （它在这段之后紧跟一次 pivot.updateMatrixWorld 就跑）。这里只负责挂上骨架。 */
       child.bind(skin.skeleton, new THREE.Matrix4());
@@ -6626,6 +7726,9 @@
     /* 骨骼和网格同级（不是挂在网格里）：模型移动 / 旋转时骨骼跟着走，
      * 但网格顶点位置仍由骨骼矩阵决定 —— 这正是蒙皮的定义。 */
     if (skin) pivot.add(skin.root);
+    /* 骨架蒙皮：骨骼挂在与网格同级的 pivot 下，pivot 移动时骨骼一起走。
+     * bindMatrix 是单位阵，静止姿态下蒙皮结果就是几何本身。 */
+    if (rigRig) rigRig.roots.forEach(function (b) { pivot.add(b); });
     pivot.visible = node.visible !== false;
     var t = node.transform;
     pivot.position.fromArray(t.position);
@@ -7272,34 +8375,48 @@
        * 这里收敛到真实存在的节点；只有本来就选着东西时才保证激活对象在集合里 ——
        * 空选是合法状态，不能靠重建把选择集补回 1 个。 */
       var aliveIds = Object.create(null);
-      SeedModel.Scene.nodesOf(st.doc).forEach(function (n) { aliveIds[n.id] = 1; });
+      (st.doc.nodes || []).forEach(function (n) { aliveIds[n.id] = 1; });
       st.nodeIds = (st.nodeIds || []).filter(function (id) { return aliveIds[id]; });
       if (st.nodeIds.length && st.node && st.nodeIds.indexOf(st.node.id) < 0) st.nodeIds.push(st.node.id);
-      st.mesh = st.node
-        ? (SeedModel.Evaluator.evaluate(st.doc, st.node) || SeedModel.Scene.getMesh(st.doc))
+      /* 组节点没有网格：不能回退到「第一个网格」，否则叠加层会画到别人身上 */
+      st.mesh = (st.node && st.node.type !== 'group')
+        ? (SeedModel.Evaluator.evaluate(st.doc, st.node) || SeedModel.Scene.getMesh(st.doc, st.node))
         : null;
 
       var old = st.pivots || Object.create(null);
       Object.keys(old).forEach(function (id) {
         var p = old[id];
-        if (p && st.scene) st.scene.remove(p);
+        /* 子级 pivot 现在挂在父级 pivot 下，先从真实父级摘掉再统一释放 */
+        if (p && p.parent) p.parent.remove(p);
+        else if (p && st.scene) st.scene.remove(p);
         if (p) { disposeOverlays(p); disposeObject(p); }
       });
       st.pivots = Object.create(null);
       st.pivot = null;
 
-      var nodes = SeedModel.Scene.nodesOf(st.doc);
+      var nodes = st.doc.nodes || [];
       for (var i = 0; i < nodes.length; i++) {
         var n = nodes[i];
-        /* 视口只画求值结果：修改器栈是「输入 → 输出」的黑盒，
-         * base 只用来编辑，显示 / 拾取 / 边线都必须读 evaluate 的输出。 */
-        var mesh = SeedModel.Evaluator.evaluate(st.doc, n) || SeedModel.Scene.getMesh(st.doc, n);
-        if (!mesh) continue;
+        /* 组节点只建变换容器；mesh 节点画求值结果（修改器栈是「输入 → 输出」的黑盒，
+         * base 只用来编辑，显示 / 拾取 / 边线都必须读 evaluate 的输出）。 */
+        var mesh = n.type === 'group'
+          ? null
+          : (SeedModel.Evaluator.evaluate(st.doc, n) || SeedModel.Scene.getMesh(st.doc, n));
+        if (n.type !== 'group' && !mesh) continue;
         var pv = makePivotFor(n, mesh, true);
-        st.scene.add(pv);
         st.pivots[n.id] = pv;
-        if (st.node && n.id === st.node.id) { st.pivot = pv; st.mesh = mesh; }
+        if (st.node && n.id === st.node.id) { st.pivot = pv; if (mesh) st.mesh = mesh; }
       }
+      /* 挂树：pivot 的局部变换就是节点自己的 transform，父级 pivot 直接当 THREE 父节点。
+       * 父节点没有网格（理论上的组节点）时先落回场景根，不丢对象。 */
+      nodes.forEach(function (n) {
+        var pv = st.pivots[n.id];
+        if (!pv) return;
+        /* 父级隐藏 = 整棵子树隐藏；父 pivot 不存在时子级会落回根，必须在这里补上 */
+        pv.visible = SeedModel.Scene.visibleOf(st.doc, n);
+        var pp = (n.parent && st.pivots[n.parent]) ? st.pivots[n.parent] : st.scene;
+        pp.add(pv);
+      });
       applyIsolation();
       if (!st.pivot) {
         /* 空场景不是错误：删掉最后一个对象后，文档里确实一个网格也没有。
@@ -7307,6 +8424,8 @@
         st.gizmo.setTarget(null);
         paintSelection();
         applyShading();
+        refreshRigOverlay();
+        refreshWeightHeat();
         updateHud();
         if (!keepCamera) frameCamera();
         if (st.quad) updateQuadCameras(false);
@@ -7316,13 +8435,16 @@
         return true;
       }
 
-      addOverlays(st.pivot);          /* 叠加层读 st.mesh（此刻= 激活对象的网格） */
+      if (st.mesh) addOverlays(st.pivot);   /* 叠加层读 st.mesh（组节点没有叠加层） */
       /* 走 syncGizmo 而不是直接 setTarget：绘画页签下撤销 / 重做会走到这里，
        * 直接挂上去会把手柄重新亮出来，下一笔又会被「屏幕平移」手柄吃掉。 */
       syncGizmo();
       /* ⚠ 必须在这里再 applyShading 一次：addOverlays 里那次读的是旧 st.pivot */
       applyShading();
       paintSelection();
+      /* 骨架 / 热力图叠加：必须在节点挂树、pivot 已建好之后重画 */
+      refreshRigOverlay();
+      refreshWeightHeat();
       updateHud();
       if (!keepCamera) frameCamera();
       if (st.quad) updateQuadCameras(false);
@@ -8518,6 +9640,35 @@
       paintDock();
       return;
     }
+    /* 权重页滑杆：半径 / 强度只改笔刷参数；层强度要立刻重新求值，所见即所得 */
+    if (el.dataset && el.dataset.mdWradius != null) {
+      st.weight.radius = Math.max(4, Math.min(400, Number(el.value) || 48));
+      var rEm = el.parentNode && el.parentNode.querySelector('em');
+      if (rEm) rEm.textContent = Math.round(st.weight.radius) + 'px';
+      return;
+    }
+    if (el.dataset && el.dataset.mdWstr != null) {
+      st.weight.strength = clamp01(el.value);
+      var sEm = el.parentNode && el.parentNode.querySelector('em');
+      if (sEm) sEm.textContent = Math.round(st.weight.strength * 100) + '%';
+      return;
+    }
+    if (el.dataset && el.dataset.mdWtransfer != null) {
+      st.weight.transfer = clamp01(el.value);
+      var tEm = el.parentNode && el.parentNode.querySelector('em');
+      if (tEm) tEm.textContent = Math.round(st.weight.transfer * 100) + '%';
+      return;
+    }
+    if (el.dataset && el.dataset.mdWcleanup != null) {
+      st.weight.cleanup = clamp01(el.value);
+      var cEm = el.parentNode && el.parentNode.querySelector('em');
+      if (cEm) cEm.textContent = Math.round(st.weight.cleanup * 100) + '%';
+      return;
+    }
+    if (el.dataset && el.dataset.mdWlayerOp) {
+      weightLayerOpacity(el.dataset.mdWlayerOp, el.value);
+      return;
+    }
     if (el.id === 'mdSoftSize') {
       var sv = Number(el.value);
       if (isFinite(sv)) {
@@ -8656,7 +9807,7 @@
       return;
     }
     if (runDeskCommand(v)) return;
-    /* M6a：命令行查同一张命令表（菜单 / Shelf / 工具箱 / 快捷键同源） */
+    /* M6a：命令行查同一张命令表（菜单 / 工具箱 / 快捷键同源） */
     var SeedCommands = global.SeedCommands;
     if (SeedCommands) {
       var r = SeedCommands.run(v, {});
@@ -8750,6 +9901,10 @@
     }
 
     switch (k) {
+      case 'f2':
+        /* F2 = 给激活对象行内改名（与大纲右键 / 双击同一条路径） */
+        if (st.doc && st.doc.activeNodeId) beginInlineRename(st.doc.activeNodeId);
+        break;
       case 'f8': setSelMode('object'); break;
       case 'f9': setSelMode('vertex'); break;
       case 'f10': setSelMode('edge'); break;
@@ -8816,6 +9971,39 @@
   function onChange(e) {
     var el = e.target;
     if (!el) return;
+    /* 骨架页：换骨架 / 关节改名 / 改父级 / 静止变换（数值输入用 change，避免每敲一位重建一次） */
+    if (el.dataset && el.dataset.mdRigskel) {
+      st.rig.skeleton = el.value;
+      st.rig.joint = -1;
+      paintParams();
+      return;
+    }
+    if (el.dataset && el.dataset.mdRigname != null) { rigRename(el.value); return; }
+    if (el.dataset && el.dataset.mdRigparent != null) { rigSetParent(Number(el.value) || -1); return; }
+    if (el.dataset && el.dataset.mdRigtrs) {
+      rigSetTransform(el.dataset.mdRigtrs, Number(el.dataset.mdRigaxis) || 0, el.value);
+      return;
+    }
+    if (el.dataset && el.dataset.mdWsource != null) {
+      st.weight.source = el.value;
+      paintParams();
+      return;
+    }
+    if (el.dataset && el.dataset.mdWbone != null) {
+      var br = Number(el.value);
+      if (isFinite(br)) st.weight.boneRadius = Math.max(0.01, Math.min(5, br));
+      return;
+    }
+    if (el.dataset && el.dataset.mdWheat != null) {
+      st.weight.heat = !!el.checked;
+      refreshWeightHeat();
+      requestRender(0);
+      return;
+    }
+    if (el.dataset && el.dataset.mdWlayerOp) {
+      weightLayerOpacity(el.dataset.mdWlayerOp, el.value);
+      return;
+    }
     /* Tripo 智能 UV 的文件输入：选完立刻清空 value，方便同一个文件再选一次 */
     if (el.dataset && el.dataset.mdAct === 'tripo-uv-file') {
       var uvFile = el.files && el.files[0];
@@ -9213,7 +10401,30 @@
   }
 
   function runToolboxOp(op) {
-    if (!st.doc || !st.mesh) { setStatus('先打开一个模型', true); return; }
+    if (!st.doc) { setStatus('先打开一个模型', true); return; }
+    /* 骨骼 / 权重入口不要求「当前有可编辑网格」：选中骨架根组也要能进页面 */
+    if (op === 'rig-edit' || op === 'weight-paint' || op === 'rig-attach' || op === 'bake-weights') {
+      if (!meshRefFocus()) { setStatus('当前选择不是蒙皮网格，先在骨架下选一个带皮肤的网格', true); return; }
+      if (op === 'rig-edit') {
+        st.propPage = 'rig';
+        paintParams();
+        setStatus('骨架页：选中关节后可加子骨 / 删骨 / 改父级 / 改静止姿态');
+      } else if (op === 'weight-paint') {
+        st.propPage = 'weight';
+        st.weight.paint = true;
+        if (st.canvas) st.canvas.style.cursor = 'crosshair';
+        paintParams();
+        setStatus('权重页：选一根骨，左键拖拽刷权重（Alt+左键转视角）');
+      } else if (op === 'rig-attach') {
+        st.propPage = 'weight';
+        paintParams();
+        setStatus('在「附加骨绑定」里选人体网格与附加骨，点「生成并混合」');
+      } else {
+        weightBake();
+      }
+      return;
+    }
+    if (!st.mesh) { setStatus('先打开一个模型', true); return; }
     switch (op) {
       case 'join': joinSelectedNodes(); return;
       case 'separate': separateActiveNode(); return;
@@ -9417,6 +10628,7 @@
     { k: '文件', items: [
       { t: '新建场景', c: 'new', s: 'Ctrl+N' },
       { t: '打开资产…', c: 'open', s: 'Ctrl+O' },
+      { t: '导入模型文件…（也可直接拖入窗口）', c: 'import-file' },
       { t: '保存 GLB', c: 'save', s: 'Ctrl+S' },
       /* 保存关卡 = Save Level：只把目标关（关卡面板里选中 / 激活对象所属）入库。
        * 目标为主关卡时主关卡就是整个场景，直接走场景保存。 */
@@ -9474,6 +10686,7 @@
       { t: '线框叠加', c: 'wireframe' },
       { sep: 1 },
       { t: '显示 / 隐藏栅格', c: 'grid' },
+      { t: '显示 / 隐藏骨骼', c: 'bones' },
       { t: '单独显示所选（隔离）', c: 'isolate' },
       { t: '框显所选 / 全部', c: 'frameAll', s: 'F' },
       { t: '材质槽（3D 查看器）', c: 'tex' }
@@ -9491,7 +10704,6 @@
       { sep: 1 },
       { t: '面板：大纲视图', c: 'panel:outline' },
       { t: '面板：右侧工具箱', c: 'panel:right' },
-      { t: '面板：工具架', c: 'panel:shelf' },
       { sep: 1 },
       { t: '关闭 UV 编辑器', c: 'uvClose' }
     ] },
@@ -9556,16 +10768,13 @@
   function syncPanels() {
     var o = document.querySelector('.md-outline');
     var r = document.querySelector('.md-right');
-    var s = document.querySelector('.md-shelf');
     if (o) o.hidden = !st.panels.outline;
     if (r) r.hidden = !st.panels.right;
-    if (s) s.hidden = !st.panels.shelf;
     /* 其它入口（面板下拉 / 菜单 / 命令面板）改了显隐后，让工作台把尺寸与
      * 持久化对齐：不重复写 hidden，只做同步。 */
     if (st.workbench) {
       st.workbench.note('outline');
       st.workbench.note('right');
-      st.workbench.note('shelf');
     }
   }
 
@@ -9595,7 +10804,6 @@
     var outline = app.querySelector('.md-outline');
     var right = app.querySelector('.md-right');
     var dock = app.querySelector('.md-dock');
-    var shelf = app.querySelector('.md-shelf');
 
     /* 左侧大纲：拖动右边界改宽，尺寸跨开窗保留 */
     wb.registerPanel({
@@ -9619,12 +10827,6 @@
       visible: function () { return !!st.dockOpen; },
       setVisible: function (v) { setDock(!!v); }
     });
-    /* 工具架高度由内容决定，不参与拖拽；注册它只是为了「显隐 / 命令面板」同源 */
-    wb.registerPanel({
-      id: 'shelf', title: '工具架', el: shelf, resizable: false, defVisible: true,
-      visible: function () { return !!st.panels.shelf; },
-      setVisible: function (v) { st.panels.shelf = !!v; syncPanels(); }
-    });
 
     wb.addSplitter('outline', { after: outline });
     wb.addSplitter('right', { before: right });
@@ -9646,8 +10848,7 @@
       ['palette', '命令面板', '窗口', 'Ctrl+Shift+P'],
       ['layoutReset', '重置界面布局', '窗口', ''],
       ['panel:outline', '显示 / 隐藏大纲视图', '窗口', ''],
-      ['panel:right', '显示 / 隐藏右侧面板', '窗口', ''],
-      ['panel:shelf', '显示 / 隐藏工具架', '窗口', '']
+      ['panel:right', '显示 / 隐藏右侧面板', '窗口', '']
     ];
     /* 内容浏览器已有 dock 命令（窗口 → 内容浏览器），不再重复注册 panel:dock */
     extra.forEach(function (row) {
@@ -9676,31 +10877,7 @@
   function toggleWorkbenchPanel(kind) {
     var wb = bootWorkbench();
     if (!wb || !kind) return false;
-    if (kind === 'shelf') {
-      st.panels.shelf = !st.panels.shelf;
-      syncPanels();
-      wb.note('shelf');
-      return true;
-    }
     return wb.togglePanel(kind);
-  }
-  function setShelfTab(key) {
-    if (!key) return;
-    st.shelfTab = key;
-    document.querySelectorAll('[data-md-stab]').forEach(function (b) {
-      b.classList.toggle('on', b.dataset.mdStab === key);
-    });
-    var shown = 0;
-    document.querySelectorAll('.md-shelf-grid [data-shelf]').forEach(function (el) {
-      var on = el.dataset.shelf === key;
-      el.hidden = !on;
-      if (on && el.classList.contains('md-sico')) shown++;
-    });
-    var note = $('mdShelfNote');
-    if (note) {
-      note.hidden = shown > 0;
-      if (!shown) note.textContent = key === 'fx' ? 'FX 工具尚未接入（计划表 M8）' : '该页签工具尚未接入';
-    }
   }
   function popSpec(kind) {
     if (kind === 'view') {
@@ -9783,7 +10960,6 @@
         title: '面板', items: [
           { label: '大纲视图', on: !!st.panels.outline, run: flip('outline', '大纲视图') },
           { label: '右侧工具箱', on: !!st.panels.right, run: flip('right', '右侧工具箱') },
-          { label: '工具架', on: !!st.panels.shelf, run: flip('shelf', '工具架') },
           { sep: 1 },
           { label: '内容浏览器', on: !!st.dockOpen, run: function () { setDock(!st.dockOpen); } }
         ]
@@ -9833,15 +11009,22 @@
       case 'selAll': selectAll(); break;
       case 'selInvert': invertSelection(); break;
       case 'selClear': clearSelection(); break;
-      case 'new': clickAct('new'); break;
-      case 'open': clickAct('open'); break;
-      case 'save': clickAct('save'); break;
+      case 'new': newDocument(); break;
+      case 'open': showOpenDialog(); break;
+      case 'save': save(); break;
+      case 'undo': undo(); break;
+      case 'redo': redo(); break;
+      case 'snap': toggleSnap(); break;
+      case 'grid': toggleGrid(); break;
       case 'saveLevel': saveCurrentLevel(); break;
       case 'exportPc': openExportDialog(); break;
-      case 'undo': clickAct('undo'); break;
-      case 'redo': clickAct('redo'); break;
-      case 'snap': clickAct('snap'); break;
-      case 'grid': clickAct('grid'); break;
+      case 'undo': undo(); break;
+      case 'redo': redo(); break;
+      case 'undo': undo(); break;
+      case 'redo': redo(); break;
+      case 'snap': toggleSnap(); break;
+      case 'grid': toggleGrid(); break;
+      case 'bones': toggleBones(); break;
       case 'wireframe': {
         var VFWc = global.SeedViewFlags;
         if (VFWc) VFWc.toggle('wireframe');
@@ -9849,10 +11032,10 @@
         setStatus('线框叠加：' + (vfOn('wireframe') ? '开' : '关'));
         break;
       }
-      case 'quad': clickAct('quad'); break;
-      case 'uv': clickAct('uv'); break;
+      case 'quad': toggleQuad(); break;
+      case 'uv': openUVEditor(); break;
       case 'projbake': openProjBake(); break;
-      case 'tex': clickAct('tex'); break;
+      case 'tex': openTextureEditor(); break;
       case 'dup': duplicateNode(); break;
       case 'del': deleteActiveNode(); break;
       case 'hide': toggleActiveVisible(); break;
@@ -9890,7 +11073,6 @@
       }
       case 'panel:outline': toggleWorkbenchPanel('outline'); break;
       case 'panel:right': toggleWorkbenchPanel('right'); break;
-      case 'panel:shelf': toggleWorkbenchPanel('shelf'); break;
       case 'panel:dock': toggleWorkbenchPanel('dock'); break;
       case 'ws:model': applyWorkspace('model'); break;
       case 'ws:uv': applyWorkspace('uv'); break;
@@ -9913,19 +11095,84 @@
     }
   }
 
-  /* 复用工具条 / 视图角标上已经存在的按钮：菜单和它们必须是同一条命令，不另写一份实现 */
-  function clickAct(act) {
-    var b = document.querySelector('[data-md-act="' + act + '"]');
-    if (b) { b.click(); return; }
-    setStatus('命令「' + act + '」当前不可用', true);
+  /* 吸附开关同时被视图条按钮与菜单调用，实现只留这一份（栅格复用已有的 toggleGrid） */
+  function toggleSnap() {
+    st.snap = !st.snap;
+    if (st.gizmo) st.gizmo.setSnap(st.snap);
+    if (global.SeedSnap) global.SeedSnap.setEnabled(st.snap);
+    updateChrome();
+    var sp = global.SeedSnap ? global.SeedSnap.getPrefs() : { move: 0.05, rotate: 15, scale: 0.1 };
+    setStatus(st.snap
+      ? ('吸附开：平移 ' + sp.move + ' m / 旋转 ' + sp.rotate + '° / 缩放 ' + sp.scale)
+      : '吸附关');
   }
 
   function onClick(e) {
     var t = e.target;
+    /* 大纲行现在是 div（行内还有可见性 / 折叠两颗小按钮），先按结构分派，
+     * 再回落到原来的按钮路由。 */
+    if (t && t.closest) {
+      var oe = t.closest('[data-md-oe]');
+      if (oe) { toggleNodeVisible(String(oe.dataset.mdOe)); return; }
+      var oc = t.closest('[data-md-ocare]');
+      if (oc) { toggleOutlineCollapse(String(oc.dataset.mdOcare)); return; }
+      var ocat = t.closest('[data-md-ocat]');
+      if (ocat) { st.outlineCat = ocat.dataset.mdOcat || 'all'; paintOutline(); return; }
+      if (t.closest('#mdOutlineClear')) {
+        st.outlineQuery = '';
+        var sinp = $('mdOutlineSearch');
+        if (sinp) { sinp.value = ''; sinp.focus(); }
+        paintOutline();
+        return;
+      }
+      var orow = t.closest('#mdOutlineList [data-md-node]');
+      if (orow) {
+        selectNodeById(orow.dataset.mdNode,
+          (e.ctrlKey || e.metaKey) ? 'toggle' : (e.shiftKey ? 'add' : 'replace'));
+        return;
+      }
+    }
     /* 按钮里有 SVG / span 时，e.target 是那个子节点 —— 必须往上找按钮，
      * 否则「点图标」永远点不到（竖条那六个工具按钮就踩过这个坑）。 */
     if (t && t.tagName !== 'BUTTON' && t.closest) t = t.closest('button');
     if (!t || t.tagName !== 'BUTTON') return;
+    /* 骨架页：选关节 / 加骨 / 删骨 */
+    if (t.dataset.mdRigjoint != null) {
+      st.rig.joint = Number(t.dataset.mdRigjoint) || 0;
+      paintParams();
+      refreshRigOverlay();
+      requestRender(0);
+      return;
+    }
+    if (t.dataset.mdRig) { rigAction(t.dataset.mdRig); return; }
+    /* 权重页：选骨 / 切模式 / 开关画笔与热力图 / 权重层与附加骨 */
+    if (t.dataset.mdWjoint != null) {
+      st.weight.joint = Number(t.dataset.mdWjoint) || 0;
+      paintParams();
+      refreshRigOverlay();
+      refreshWeightHeat();
+      requestRender(0);
+      return;
+    }
+    if (t.dataset.mdWmode) {
+      st.weight.mode = t.dataset.mdWmode;
+      paintParams();
+      return;
+    }
+    if (t.dataset.mdWpaint != null) {
+      st.weight.paint = !st.weight.paint;
+      if (st.canvas) st.canvas.style.cursor = st.weight.paint ? 'crosshair' : '';
+      paintParams();
+      setStatus(st.weight.paint ? '权重画笔开：左键拖拽涂抹，Alt+左键转视角' : '权重画笔关');
+      return;
+    }
+    if (t.dataset.mdWadd) { weightAddLayer(t.dataset.mdWadd); return; }
+    if (t.dataset.mdWattach != null) { weightAttachMix(); return; }
+    if (t.dataset.mdWbake != null) { weightBake(); return; }
+    if (t.dataset.mdWflat != null) { weightFlatten(); return; }
+    if (t.dataset.mdWreset != null) { weightReset(); return; }
+    if (t.dataset.mdWlon) { weightToggleLayer(t.dataset.mdWlon); return; }
+    if (t.dataset.mdWldel) { weightDeleteLayer(t.dataset.mdWldel); return; }
     /* 顶栏常驻命令搜索：与 Ctrl+Shift+P 同一个入口 */
     if (t.dataset.mdCmdopen) {
       var wbCmd = bootWorkbench();
@@ -9988,10 +11235,6 @@
       openPop(t, t.dataset.mdPop);
       return;
     }
-    if (t.dataset.mdStab) {
-      setShelfTab(t.dataset.mdStab);
-      return;
-    }
     if (t.dataset.mdOtab) {
       st.outlineTab = t.dataset.mdOtab;
       paintOutline();
@@ -10006,11 +11249,6 @@
     }
     if (t.dataset.mdView) {
       viewFromPreset(t.dataset.mdView);
-      return;
-    }
-    if (t.dataset.mdTodo) {
-      setStatus('「' + t.dataset.mdTodo + '」尚未接入' +
-        (t.dataset.mdPlan ? '（计划表 ' + t.dataset.mdPlan + '）' : ''), true);
       return;
     }
     if (t.dataset.mdPtab) {
@@ -10059,12 +11297,6 @@
     }
     if (t.dataset.mdMode) {
       setMode(t.dataset.mdMode);
-      return;
-    }
-    if (t.dataset.mdSpace) {
-      st.space = st.space === 'world' ? 'local' : 'world';
-      if (st.gizmo) st.gizmo.setSpace(st.space);
-      updateChrome();
       return;
     }
     if (t.dataset.mdTool) {
@@ -10165,6 +11397,7 @@
       case 'tripo-tex-model-pick': pickTripoTexFile('model'); break;
       case 'new': newDocument(); break;
       case 'open': showOpenDialog(); break;
+      case 'import-file': pickImportFile(); break;
       case 'save': save(); break;
       /* 大纲选择条：全选 / 清空 / 导出所选（保存场景复用 save） */
       case 'osel-all': selectAll(); break;
@@ -10173,27 +11406,9 @@
       case 'export-go': runExport(); break;
       case 'undo': undo(); break;
       case 'redo': redo(); break;
-      case 'snap': {
-        st.snap = !st.snap;
-        if (st.gizmo) st.gizmo.setSnap(st.snap);
-        if (global.SeedSnap) global.SeedSnap.setEnabled(st.snap);
-        updateChrome();
-        var sp = global.SeedSnap ? global.SeedSnap.getPrefs() : { move: 0.05, rotate: 15, scale: 0.1 };
-        setStatus(st.snap
-          ? ('吸附开：平移 ' + sp.move + ' m / 旋转 ' + sp.rotate + '° / 缩放 ' + sp.scale)
-          : '吸附关');
-        break;
-      }
-      case 'grid':
-        if (global.SeedViewFlags) {
-          global.SeedViewFlags.toggle('grid');
-        } else {
-          st.showGrid = !st.showGrid;
-          if (st.gridHelper) st.gridHelper.visible = st.showGrid;
-          updateChrome();
-        }
-        setStatus(st.showGrid ? '视图栅格已显示' : '视图栅格已隐藏');
-        break;
+      case 'snap': toggleSnap(); break;
+      case 'grid': toggleGrid(); break;
+      case 'bones': toggleBones(); break;
       case 'shade-cycle': {
         var order = ['shaded', 'flat', 'normals', 'uv'];
         var next = order[(order.indexOf(st.shading) + 1) % order.length];
@@ -11758,7 +12973,163 @@
     });
   }
 
-  async function importPlainModel(src, name) {
+  /* ---------------- 保留骨架的导入（阶段 2） ----------------
+   * Tripo 绑定结果拉回来的是「一根骨架 + 若干 SkinnedMesh」。做法：
+   *   1. 几何烘到模型根空间，权重按顶点原样保留（weld:false 保证顶点序 = 源顶点序）；
+   *   2. 骨骼也在同一空间，逆绑定矩阵用导入时的骨骼世界矩阵求逆（自洽，不依赖 glTF 原值）；
+   *   3. 文档里建一个 group 节点当骨架根，所有网格节点挂在它下面；
+   *   4. 骨架 / 逐顶点权重作为资源写进 doc.skeletons / doc.skins。
+   * 渲染时 bindMatrix = 单位阵 + attached：骨架根的平移 / 旋转会整体带走骨骼与网格。 */
+  function readSkinWeights(o, count) {
+    var gi = o.geometry.getAttribute('skinIndex');
+    var gw = o.geometry.getAttribute('skinWeight');
+    if (!gi || !gw || !count || !gi.array || !gw.array) return null;
+    var index = new Array(count * 4), weight = new Array(count * 4);
+    for (var v = 0; v < count * 4; v++) {
+      index[v] = Math.round(gi.array[v] || 0);
+      weight[v] = gw.array[v] || 0;
+    }
+    return { index: index, weight: weight };
+  }
+
+  function buildSkeletonRecord(sk, rootInv, id) {
+    var boneSet = new Set(sk.bones);
+    var byName = Object.create(null);
+    sk.bones.forEach(function (b) {
+      if (b.name && !byName[b.name]) byName[b.name] = b;
+    });
+    /* FBX 导出的骨架常把每根骨再包一层同名 Bone（Hips → Hips → … → Global），
+     * 真正属于这份蒙皮的父骨在祖先链更上面。逐层上溯：先认同集合里的骨，
+     * 再认同名于集合内某根骨的祖先；跳过同名包装层，否则 Hips 会认成自己。 */
+    function logicalParent(bone) {
+      var p = bone.parent, guard = 0;
+      while (p && guard++ < 128) {
+        if (boneSet.has(p)) return p;
+        if (p !== bone && p.name && p.name !== bone.name && byName[p.name]) return byName[p.name];
+        p = p.parent;
+      }
+      return null;
+    }
+    var idxOf = new Map();
+    var joints = [];
+    function add(bone, chain) {
+      if (idxOf.has(bone)) return idxOf.get(bone);
+      if (!chain) chain = new Set();
+      /* 名字上溯理论上可能成环（脏 FBX），环上的骨降级为根，不让递归无限转 */
+      if (chain.has(bone)) return -1;
+      chain.add(bone);
+      var pb = logicalParent(bone);
+      var parentIdx = pb ? add(pb, chain) : -1;
+      var world = new THREE.Matrix4().copy(rootInv).multiply(bone.matrixWorld);
+      var local;
+      if (parentIdx >= 0) {
+        local = new THREE.Matrix4().fromArray(joints[parentIdx]._world).invert().multiply(world);
+      } else {
+        local = world.clone();
+      }
+      var p = new THREE.Vector3(), q = new THREE.Quaternion(), s = new THREE.Vector3();
+      local.decompose(p, q, s);
+      var inv = new THREE.Matrix4().copy(world).invert();
+      joints.push({
+        name: bone.name || ('关节 ' + joints.length),
+        parent: parentIdx,
+        transform: { position: p.toArray(), rotation: q.toArray(), scale: s.toArray() },
+        inverseBind: inv.toArray(),
+        _world: world.toArray()
+      });
+      idxOf.set(bone, joints.length - 1);
+      return joints.length - 1;
+    }
+    sk.bones.forEach(function (b) { add(b); });
+    joints.forEach(function (j) { delete j._world; });
+    return { id: id, name: '骨架', nodeId: '', joints: joints };
+  }
+
+  async function importRigDoc(root, parts, title, ctx) {
+    var rootInv = new THREE.Matrix4().copy(root.matrixWorld).invert();
+    var built = [], skeletonSrcs = [], skelIndex = new Map();
+
+    parts.forEach(function (o) {
+      var rel = new THREE.Matrix4().copy(rootInv).multiply(o.matrixWorld);
+      var geo = o.geometry.clone();
+      geo.applyMatrix4(rel);
+      bakeMorphMatrix(geo, rel);
+      var mat = Array.isArray(o.material) ? o.material[0] : o.material;
+      var slot = ctx.slotOf(mat);
+      var morphMeta = morphNamesOf(o);
+      var mesh;
+      try {
+        mesh = SeedModel.Mesh.fromBufferGeometry(geo, {
+          slot: slot, groups: false, weld: false,
+          quadOpts: { tolDeg: 40, shapeTol: 80 },
+          morphNames: morphMeta ? morphMeta.names : null,
+          morphWeights: morphMeta ? morphMeta.weights : null
+        });
+      } catch (e) {
+        geo.dispose();
+        throw new Error((o.name || '网格') + '：' + ((e && e.message) || e));
+      }
+      geo.dispose();
+      var skin = null, skeleton = null, sIdx = -1;
+      if (o.isSkinnedMesh && o.skeleton && o.skeleton.bones && o.skeleton.bones.length) {
+        skeleton = o.skeleton;
+        skin = readSkinWeights(o, mesh.positions.length / 3);
+        if (skin) {
+          if (!skelIndex.has(skeleton)) { skelIndex.set(skeleton, skeletonSrcs.length); skeletonSrcs.push(skeleton); }
+          sIdx = skelIndex.get(skeleton);
+        }
+      }
+      built.push({
+        name: o.name || ('网格 ' + (built.length + 1)),
+        mesh: mesh, skin: skin, skeletonIndex: sIdx
+      });
+    });
+
+    var slotMaps = await Promise.all(ctx.slotMats.map(function (mm) {
+      return textureDataURL(mm && mm.map);
+    }));
+    var doc = SeedModel.Scene.createDoc({
+      name: title,
+      mesh: built[0].mesh,
+      nodeName: built[0].name || title,
+      materials: { slotNames: ctx.slotNames, slotColors: ctx.slotColors, slotMaps: slotMaps }
+    });
+    var firstNode = SeedModel.Scene.nodeOf(doc);
+    var nodes = [firstNode];
+    for (var i = 1; i < built.length; i++) {
+      nodes.push(SeedModel.Scene.addMeshNode(doc, { name: built[i].name, mesh: built[i].mesh }));
+    }
+    var slotGroup = 'rig-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 6);
+    nodes.forEach(function (n) { if (n) n.slotGroup = slotGroup; });
+    var rigNode = SeedModel.Scene.addGroupNode(doc, { name: title + '（骨架）' });
+    nodes.forEach(function (n) { if (n) n.parent = rigNode.id; });
+
+    var skeletonRes = skeletonSrcs.map(function (sk, si) {
+      return buildSkeletonRecord(sk, rootInv, 'skel-' + (si + 1));
+    });
+    skeletonRes.forEach(function (rec) {
+      rec.nodeId = rigNode.id;
+      doc.skeletons[rec.id] = rec;
+    });
+    built.forEach(function (b, bi) {
+      if (!b.skin) return;
+      var node = nodes[bi];
+      var rec = skeletonRes[b.skeletonIndex];
+      if (!node || !node.meshRef || !rec) return;
+      doc.skins[node.meshRef] = {
+        meshRef: node.meshRef,
+        skeleton: rec.id,
+        skinIndex: SeedModel.Scene.packSkinIndex(b.skin.index),
+        skinWeight: SeedModel.Scene.packSkinWeight(b.skin.weight),
+        bindMatrix: RIG_MAT4_I.slice()
+      };
+    });
+    SeedModel.Scene.setActiveNode(doc, firstNode.id);
+    SeedModel.Scene.setSelection(doc, { mode: 'object', nodeIds: [firstNode.id] });
+    return doc;
+  }
+
+  async function importPlainModel(src, name, opts) {
     var m3 = global.Model3D;
     if (!m3 || typeof m3.load !== 'function') throw new Error('3D 解析器未就绪，无法导入');
     var model;
@@ -11802,6 +13173,20 @@
         slotMats.push(mat);
       }
       return i;
+    }
+
+    /* 带骨骼的模型走保留骨架分支：不按名合并、不丢层级。
+     * 没有蒙皮网格的普通模型继续走下面的打平逻辑（行为完全不变）。 */
+    if (opts && opts.keepRig) {
+      var hasRig = parts.some(function (o) {
+        return o.isSkinnedMesh && o.skeleton && o.skeleton.bones && o.skeleton.bones.length;
+      });
+      if (hasRig) {
+        var rigTitle = String(name || '').replace(/\.(glb|gltf|obj|fbx)$/i, '') || '导入模型';
+        return await importRigDoc(root, parts, rigTitle, {
+          slotOf: slotOf, slotNames: slotNames, slotColors: slotColors, slotMats: slotMats
+        });
+      }
     }
 
     /* 先按「网格名 + 材质槽」分组：同名同材质的碎片是同一个物体被导出器拆开的。
@@ -12002,7 +13387,7 @@
     try { raw = SeedGLB.readSeedModel(SeedGLB.fromDataURL(r.dataURL)); } catch (e) { raw = null; }
     if (!raw) {
       /* 没有 seedModel = 普通模型库资产：转成可编辑网格，别直接判死 */
-      var imported = await importPlainModel(r.dataURL, assetNameOf(id));
+      var imported = await importPlainModel(r.dataURL, assetNameOf(id), { keepRig: true });
       imported.assetId = id;
       imported.materials.textureConfigKey = id;
       imported.materials.textureConfigMissing = false;
@@ -12092,7 +13477,8 @@
   /* 「置于」= 追加：把资产的网格节点并入当前文档，不清空、一条历史。
    * 材质必须整体后移并重映射 faceSlots：材质库是文档级的，
    * 直接复用源的槽下标会让两个模型落到同一批槽上（就是「材质串通」）。
-   * 整份资产沿 X 错开，避免和已有对象完全重叠、看起来像没加成功。
+   * 位置保持源文档原样，不做错开：骨架 / 蒙皮的关节坐标在模型根空间，
+   * 网格一旦平移而骨架没跟着平移，导入后骨骼就会和模型错位。
    * opts.levelName：关卡资产置于时，把新对象归到同名关卡里（不改动已有分组）。 */
   function uniqueLevelName(doc, base) {
     var used = Object.create(null);
@@ -12106,27 +13492,31 @@
     return nm + ' ' + Date.now().toString(36);
   }
 
-  async function appendAsset(id, opts) {
+  /* 把一份「源文档」整体并入当前场景（不清空、一条历史）。
+   * 「置于资产」与「拖文件 / 文件 → 导入模型」共用这一条路径：
+   * 材质整体后移并重映射 faceSlots，带骨架的连同骨架 / 权重一起搬。 */
+  function appendSourceDoc(src, opts) {
     if (!st.doc) throw new Error('还没有可编辑场景');
-    var pack = await readAssetDoc(id);
-    var src = pack.doc;
+    opts = opts || {};
     var srcNodes = SeedModel.Scene.nodesOf(src).map(function (n) {
       var mesh = SeedModel.Scene.getMesh(src, n);
       return mesh ? { node: n, mesh: mesh } : null;
     }).filter(Boolean);
-    if (!srcNodes.length) throw new Error('资产里没有可编辑网格');
+    if (!srcNodes.length) throw new Error('这个文件里没有可编辑网格');
 
-    var xOff = SeedModel.Scene.nodesOf(st.doc).length;
+    var label = opts.label || src.name || '导入模型';
     var added = 0;
     var lvName = '';
     /* 同一个资产里的多个对象共用一套材质是有意的；同组允许共享，打开时迁移不拆 */
     var slotGroup = 'asset-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 6);
-    var ok = slotEdit('置于：' + (src.name || pack.id), function () {
+    var ok = slotEdit('置于：' + label, function () {
       /* 1) 源材质整体并入目标材质库：每个槽拿新 id，不和已有模型共享 */
       var merge = SeedModel.Scene.adoptMaterials(st.doc, src);
       var offset = merge.offset;
       var first = null;
       var newIds = [];
+      var idMap = Object.create(null);
+      var rigOfSrc = Object.keys(src.skins || {}).length > 0;
       srcNodes.forEach(function (it) {
         var t = it.node.transform || {};
         var own = [];
@@ -12137,7 +13527,7 @@
           mesh: SeedModel.Scene.remapSlotIndices(SeedModel.Mesh.clone(it.mesh), offset),
           slots: own.map(function (s) { return s + offset; }),
           transform: {
-            position: [Number(t.position[0] || 0) + xOff * 1.2,
+            position: [Number(t.position[0] || 0),
               Number(t.position[1] || 0), Number(t.position[2] || 0)],
             rotation: (t.rotation || [0, 0, 0, 1]).slice(),
             scale: (t.scale || [1, 1, 1]).slice()
@@ -12148,11 +13538,45 @@
         node.visible = it.node.visible !== false;
         if (!first) first = node;
         newIds.push(node.id);
+        idMap[it.node.id] = node;
         added++;
       });
+      /* 带骨架的资产：骨架 / 权重 / 骨架根组一起搬过来，否则置于后就退化成静态网格。
+       * 骨架按源 id 复制成新 id（同一份源骨架被多个网格共用时只复制一次）。 */
+      if (rigOfSrc) {
+        var rigGroup = SeedModel.Scene.addGroupNode(st.doc, {
+          name: label + '（骨架）',
+          transform: { position: [0, 0, 0], rotation: [0, 0, 0, 1], scale: [1, 1, 1] }
+        });
+        var skelMap = Object.create(null);
+        srcNodes.forEach(function (it) {
+          var node = idMap[it.node.id];
+          var skin = node && it.node.meshRef ? src.skins[it.node.meshRef] : null;
+          if (!node || !skin) return;
+          var sid = skelMap[skin.skeleton];
+          if (!sid) {
+            var srcSkel = SeedModel.Scene.skeletonOf(src, skin.skeleton);
+            if (!srcSkel) return;
+            sid = 'skel-' + Date.now().toString(36) + '-' + Object.keys(skelMap).length;
+            var clone = JSON.parse(JSON.stringify(srcSkel));
+            clone.id = sid;
+            clone.nodeId = rigGroup.id;
+            st.doc.skeletons[sid] = clone;
+            skelMap[skin.skeleton] = sid;
+          }
+          node.parent = rigGroup.id;
+          st.doc.skins[node.meshRef] = {
+            meshRef: node.meshRef,
+            skeleton: sid,
+            skinIndex: skin.skinIndex,
+            skinWeight: skin.skinWeight,
+            bindMatrix: (skin.bindMatrix || RIG_MAT4_I).slice()
+          };
+        });
+      }
       if (first) SeedModel.Scene.setActiveNode(st.doc, first.id);
       /* 3) 关卡资产：新对象单独归为一个同名关卡，主关卡不膨胀 */
-      if (opts && opts.levelName && newIds.length) {
+      if (opts.levelName && newIds.length) {
         var lv = SeedModel.Scene.levelCreate(st.doc, uniqueLevelName(st.doc, opts.levelName));
         if (lv) { SeedModel.Scene.levelAssign(st.doc, lv.id, newIds.slice()); lvName = lv.name; }
       }
@@ -12166,8 +13590,152 @@
       return !!first;
     });
     if (!ok) throw new Error('追加失败');
+    return { name: label, nodes: added, level: lvName };
+  }
+
+  async function appendAsset(id, opts) {
+    var pack = await readAssetDoc(id);
+    var r = appendSourceDoc(pack.doc, {
+      levelName: opts && opts.levelName,
+      label: pack.doc.name || pack.id
+    });
     closeOverlay();
-    return { name: src.name || pack.id, nodes: added, level: lvName };
+    return r;
+  }
+
+  /* ---------------- 本地模型文件导入（拖入窗口 / 文件菜单） ----------------
+   * 与「打开 / 置于资产」共用同一条解析与追加路径：先 importPlainModel 转成建模文档，
+   * 再 appendSourceDoc 并进当前场景。FBX / OBJ 没有 seedModel，也能走这里。 */
+  var MODEL_FILE_EXTS = { glb: 1, gltf: 1, obj: 1, fbx: 1 };
+
+  function modelExtOf(name) {
+    var m = /\.([a-z0-9]+)$/i.exec(String(name || ''));
+    return m ? m[1].toLowerCase() : '';
+  }
+
+  function readFileDataURL(file) {
+    return new Promise(function (resolve, reject) {
+      var fr = new FileReader();
+      fr.onload = function () { resolve(String(fr.result || '')); };
+      fr.onerror = function () { reject(new Error('文件读取失败')); };
+      fr.readAsDataURL(file);
+    });
+  }
+
+  /* 场景还没打开时，导入结果直接当当前文档（与「打开资产」同一套落点）。 */
+  async function adoptImportedDoc(doc) {
+    releaseView();
+    if (MIX && MIX.migrateLegacy) MIX.migrateLegacy(doc);
+    st.doc = doc;
+    st.isolate = false;
+    st.node = SeedModel.Scene.nodeOf(doc);
+    st.nodeIds = st.node ? [st.node.id] : [];
+    st.mesh = SeedModel.Scene.getMesh(doc);
+    loadSelection(doc);
+    if (!st.nodeIds.length && st.node) st.nodeIds = [st.node.id];
+    st.autoName = false;
+    st.selected = 0;
+    st.editBefore = null;
+    st.txBefore = null;
+    if (hasPendingComponentSources(doc)) setStatus('正在读取组件资产…');
+    await loadComponentSources(doc);
+    if (!rebuildModel(false)) throw new Error('网格构建失败');
+    clearHistory('open');
+    paintAll();
+    return doc;
+  }
+
+  /* 逐个导入：不支持的扩展名先筛掉，单个失败不影响其它文件。 */
+  async function importModelFiles(files) {
+    var list = [];
+    Array.prototype.forEach.call(files || [], function (f) {
+      if (f && MODEL_FILE_EXTS[modelExtOf(f.name)]) list.push(f);
+    });
+    if (!list.length) {
+      setStatus('只支持 GLB / GLTF / OBJ / FBX 模型文件', true);
+      return { ok: 0, failed: [] };
+    }
+    if (st.busy) {
+      setStatus('正在保存中，稍后再导入', true);
+      return { ok: 0, failed: [] };
+    }
+    var ok = 0, failed = [];
+    for (var i = 0; i < list.length; i++) {
+      var f = list[i];
+      setStatus('正在导入 ' + f.name + '…');
+      try {
+        var src = await importPlainModel(await readFileDataURL(f), f.name, { keepRig: true });
+        if (st.doc) {
+          appendSourceDoc(src, { label: f.name.replace(/\.[^.]+$/, '') || f.name });
+        } else {
+          await adoptImportedDoc(src);
+        }
+        ok++;
+      } catch (e) {
+        failed.push(f.name + '：' + ((e && e.message) || e));
+      }
+    }
+    paintAll();
+    if (failed.length) {
+      setStatus('导入完成 ' + ok + ' 个，失败 ' + failed.length + ' 个：' + failed.join('；'), true);
+    } else {
+      var n = st.doc ? SeedModel.Scene.nodesOf(st.doc).length : 0;
+      setStatus('已导入 ' + ok + ' 个模型文件（共 ' + n + ' 个对象，Ctrl+Z 可撤销）');
+    }
+    return { ok: ok, failed: failed };
+  }
+
+  function pickImportFile() {
+    var el = $('mdImportFile');
+    if (!el) return;
+    el.value = '';
+    el.click();
+  }
+
+  /* 整窗拖放：拖入模型文件时盖一层虚线遮罩，松手走 importModelFiles。
+   * 只认 dataTransfer.types 里的 Files，普通文本 / 图层行拖拽不受影响。 */
+  function bindFileDrop(root) {
+    var mask = $('mdFileDrop');
+    var depth = 0;
+    var hasFiles = function (e) {
+      var dt = e.dataTransfer;
+      var types = dt && dt.types;
+      if (!types) return false;
+      for (var i = 0; i < types.length; i++) if (types[i] === 'Files') return true;
+      return false;
+    };
+    root.addEventListener('dragenter', function (e) {
+      if (!hasFiles(e)) return;
+      e.preventDefault();
+      depth++;
+      if (mask) mask.hidden = false;
+    });
+    root.addEventListener('dragover', function (e) {
+      if (!hasFiles(e)) return;
+      e.preventDefault();
+      if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
+      if (mask) mask.hidden = false;
+    });
+    root.addEventListener('dragleave', function (e) {
+      if (!hasFiles(e)) return;
+      depth = Math.max(0, depth - 1);
+      if (!depth && mask) mask.hidden = true;
+    });
+    root.addEventListener('drop', function (e) {
+      if (!hasFiles(e)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      depth = 0;
+      if (mask) mask.hidden = true;
+      importModelFiles(e.dataTransfer && e.dataTransfer.files);
+    });
+    var input = $('mdImportFile');
+    if (input) {
+      input.addEventListener('change', function () {
+        importModelFiles(input.files);
+        input.value = '';
+      });
+    }
   }
 
   function openAssetById(id) {
@@ -12384,13 +13952,62 @@
       allowed = EXPORT_NODES;
       root.name = (st.doc.name || 'model') + '_所选';
     }
-    var nodes = SeedModel.Scene.nodesOf(st.doc);
-    nodes.forEach(function (n) {
-      if (n.visible === false) return;
-      if (allowed && !allowed[n.id]) return;
-      var mesh = SeedModel.Scene.getMesh(st.doc, n);
-      if (!mesh) return;
-      root.add(makePivotFor(n, mesh, false));
+    /* 选中组节点导出时，组本身没有几何，必须把整棵子树一起放行，
+     * 否则导出的就是一个空组。 */
+    if (allowed) {
+      var exp = Object.create(null);
+      Object.keys(allowed).forEach(function (id) { exp[id] = 1; });
+      Object.keys(allowed).forEach(function (id) {
+        var an = SeedModel.Scene.nodeById(st.doc, id);
+        if (an && an.type === 'group') {
+          SeedModel.Scene.subtreeIds(st.doc, id).forEach(function (cid) { exp[cid] = 1; });
+        }
+      });
+      allowed = exp;
+    }
+    var nodes = st.doc.nodes || [];
+    /* 只收「自己与所有祖先都可见」且通过关卡 / 所选过滤的对象。
+     * 父级被隐藏时子级也不导出 —— 视图与导出必须同一套可见性口径。 */
+    var included = nodes.filter(function (n) {
+      if (!SeedModel.Scene.visibleOf(st.doc, n)) return false;
+      if (allowed && !allowed[n.id]) return false;
+      if (n.type === 'group') return true;
+      return !!SeedModel.Scene.getMesh(st.doc, n);
+    });
+    var inSet = Object.create(null);
+    var pvById = Object.create(null);
+    included.forEach(function (n) {
+      inSet[n.id] = 1;
+      pvById[n.id] = makePivotFor(n, n.type === 'group' ? null : SeedModel.Scene.getMesh(st.doc, n), false);
+    });
+    function localMatOf(n) {
+      var t = n.transform;
+      return new THREE.Matrix4().compose(
+        new THREE.Vector3().fromArray(t.position),
+        new THREE.Quaternion().fromArray(t.rotation),
+        new THREE.Vector3().fromArray(t.scale)
+      );
+    }
+    included.forEach(function (n) {
+      var pv = pvById[n.id];
+      /* 父级不在导出集合里（隐藏 / 关卡过滤 / 所选）：把被排除的祖先变换烘进
+       * pivot 的局部矩阵 —— 位置与视图一致，又不把父对象塞进文件。 */
+      var acc = new THREE.Matrix4();
+      var baked = false;
+      var pid = n.parent;
+      while (pid && !inSet[pid]) {
+        var pn = SeedModel.Scene.nodeById(st.doc, pid);
+        if (!pn) break;
+        acc.premultiply(localMatOf(pn));
+        baked = true;
+        pid = pn.parent;
+      }
+      if (baked) {
+        var m = acc.multiply(new THREE.Matrix4().compose(pv.position, pv.quaternion, pv.scale));
+        m.decompose(pv.position, pv.quaternion, pv.scale);
+      }
+      if (pid && pvById[pid]) pvById[pid].add(pv);
+      else root.add(pv);
     });
     if (!root.children.length && st.mesh) root.add(makePivotFor(st.node, st.mesh, false));
     /* 视口的 map 是 TextureLoader 异步解出来的：打开后立刻保存时 map.image 可能还是空的，
@@ -14232,7 +15849,7 @@
     },
     /* 性能基准：混合模块的整图合成次数（增量合成不计） */
     mixStats: function () { return MIX ? MIX.stats() : null; },
-    /* M5：基础体面板（菜单 / Shelf / 测试都从这里进） */
+    /* M5：基础体面板（菜单 / 工具箱 / 测试都从这里进） */
     openPrimitive: openPrimitiveDialog,
     createPrimitive: createPrimitive,
     /* 视图预设（iso / front / side / top …）：探针要「正面一张、侧面一张」才比得了几何。
@@ -14372,7 +15989,7 @@
         quadActive: st.quadActive,
         quadMax: st.quadMax,
         viewName: st.viewName,
-        /* 视口条下拉：照明预设 / 显示开关 / 面板显隐 / 大纲与工具架页签 */
+        /* 视口条下拉：照明预设 / 显示开关 / 面板显隐 / 大纲页签 */
         lightingPreset: st.lightingPreset,
         lightIntensity: (st.lights || []).map(function (l) { return l.intensity; }),
         prefs: (function () {
@@ -14380,8 +15997,7 @@
           return { toneMapping: p.toneMapping, exposure: p.exposure };
         })(),
         outlineTab: st.outlineTab,
-        shelfTab: st.shelfTab,
-        panels: { outline: !!st.panels.outline, right: !!st.panels.right, shelf: !!st.panels.shelf, dock: !!st.dockOpen },
+        panels: { outline: !!st.panels.outline, right: !!st.panels.right, dock: !!st.dockOpen },
         /* 工作台布局摘要：面板尺寸 / 是否可调 / 命令数量，探针按它断言布局可持久化 */
         layout: st.workbench ? st.workbench.describe() : null,
         texOpen: !!st.texOpen,
@@ -14497,7 +16113,7 @@
         paintClipPolys: st.paint.clipPolys
       };
     },
-    /* X5：UV 编辑器入口（Shelf 图标 / 探针 / 快捷键都走这里） */
+    /* X5：UV 编辑器入口（工具箱 / 探针 / 快捷键都走这里） */
     openUVEditor: openUVEditor,
     openProjBake: openProjBake,
     projBake: projBakeModule,
