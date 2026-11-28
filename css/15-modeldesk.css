@@ -119,6 +119,9 @@
 .md-mi:hover:not(.off) { background: #3d8ee0; color: #fff; }
 .md-mi:hover:not(.off) > b { color: #2b7cd3; }
 .md-mi.off { opacity: .38; cursor: default; }
+.md-mi.on { font-weight: 600; }
+.md-mi.on > b { color: #3d8ee0; font-weight: 600; }
+.md-mi:hover.on:not(.off) > b { color: #fff; }
 .md-msep { display: block; height: 1px; margin: 4px 6px; background: #fbfbfc; }
 .md-menu-right { margin-left: auto; display: flex; align-items: center; gap: 8px; min-width: 0; flex: 0 1 auto; }
 .md-workspace { font-size: 10px; color: #6a7488; white-space: nowrap; }
