@@ -683,6 +683,98 @@ function forward(req, res, base, prefix, rest, method, headers, body, timeoutMs)
   upstream.end();
 }
 
+/* ---------- HairDeck 链扩散（本地 Python，CPU 推理） ----------
+ * 浏览器的 file:// 页面不能直接跑 torch，这里由桥起一个一次性 Python 进程：
+ *   POST /hair/chain  {cards:[{seq,nrm,shape}], options:{steps,cfg,seed}}
+ *   GET  /hair/status -> {ready,busy,python}
+ * 权重与 venv 都在 vendor/ 下（被 .gitignore 忽略），缺任何一项就返回 503，App 回退几何链。 */
+const HAIR_ROOT = path.resolve(__dirname, '..', '..');
+const HAIR_PY = process.env.HAIRDECK_PYTHON || path.join(
+  HAIR_ROOT, 'vendor', 'hairdeck-venv',
+  process.platform === 'win32' ? 'Scripts\\python.exe' : 'bin/python');
+const HAIR_SCRIPT = path.join(HAIR_ROOT, 'tools', 'hairdeck-chain.py');
+const HAIR_ROOT_DIR = path.join(HAIR_ROOT, 'vendor', 'hairdeck-root');
+const HAIR_WEIGHTS = path.join(HAIR_ROOT_DIR, 'ckpt', 'chain_model', 'model.safetensors');
+/* 推理脚本要用到的全部权重与统计；缺任何一个都直接报未安装，而不是跑到一半 500 */
+const HAIR_DEPS = [
+  HAIR_WEIGHTS,
+  path.join(HAIR_ROOT_DIR, 'ckpt', 'card_vae', 'model.safetensors'),
+  path.join(HAIR_ROOT_DIR, 'ckpt', 'card_vae', 'stats.json'),
+  path.join(HAIR_ROOT_DIR, 'ckpt', 'card_vae', 'latent_stats_head.json'),
+  path.join(HAIR_ROOT_DIR, 'data', 'head_frame_train.npz'),
+  path.join(HAIR_ROOT_DIR, 'data', 'token_stats_head.json'),
+  path.join(HAIR_ROOT_DIR, 'data', 'spring', 'chain_stats_head.json')
+];
+let hairBusy = false;
+let hairQueue = Promise.resolve();
+
+function hairStatus() {
+  const missing = HAIR_DEPS.concat([HAIR_PY, HAIR_SCRIPT]).filter(f => !fs.existsSync(f));
+  return {
+    ready: !missing.length,
+    busy: hairBusy,
+    python: HAIR_PY,
+    missing: missing.map(f => path.relative(HAIR_ROOT, f))
+  };
+}
+
+function runHairChain(body) {
+  return new Promise((resolve, reject) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hairchain-'));
+    const inp = path.join(dir, 'in.json');
+    const out = path.join(dir, 'out.json');
+    fs.writeFileSync(inp, body);
+    const env = Object.assign({}, process.env, {
+      HAIRDECK_ROOT: path.join(HAIR_ROOT, 'vendor', 'hairdeck-root')
+    });
+    const proc = spawn(HAIR_PY, [HAIR_SCRIPT, '--in', inp, '--out', out], {
+      cwd: HAIR_ROOT, env, windowsHide: true
+    });
+    let err = '', done = false;
+    const finish = (fn, v) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      try { fs.rmSync(dir, { recursive: true, force: true }); } catch (e) {}
+      fn(v);
+    };
+    const timer = setTimeout(() => {
+      try { proc.kill(); } catch (e) {}
+      finish(reject, new Error('HairDeck 推理超时（900 秒）'));
+    }, 900000);
+    proc.stderr.on('data', d => { err = (err + String(d)).slice(-2000); });
+    proc.on('error', e => finish(reject, e));
+    proc.on('exit', code => {
+      if (code !== 0) return finish(reject, new Error(err || ('python 退出码 ' + code)));
+      try {
+        finish(resolve, JSON.parse(fs.readFileSync(out, 'utf8')));
+      } catch (e) {
+        finish(reject, e);
+      }
+    });
+  });
+}
+
+function postHairChain(req, res) {
+  const chunks = [];
+  let size = 0;
+  req.on('data', c => {
+    size += c.length;
+    if (size > 16 * 1024 * 1024) { req.destroy(); return; }
+    chunks.push(c);
+  });
+  req.on('end', () => {
+    const st = hairStatus();
+    if (!st.ready) return sendJson(res, 503, { error: 'HairDeck 引擎未安装（vendor/hairdeck-venv + 权重）', status: st });
+    const body = Buffer.concat(chunks).toString('utf8');
+    hairBusy = true;
+    const job = hairQueue.then(() => runHairChain(body));
+    hairQueue = job.catch(() => {});
+    job.then(d => { hairBusy = false; sendJson(res, 200, d); })
+      .catch(e => { hairBusy = false; sendJson(res, 500, { error: String((e && e.message) || e) }); });
+  });
+}
+
 const server = http.createServer((req, res) => {
   if (req.method === 'OPTIONS') { res.writeHead(204, CORS); res.end(); return; }
   const url = req.url || '/';
@@ -729,6 +821,16 @@ const server = http.createServer((req, res) => {
       if (body.length) headers['content-length'] = body.length;
       forward(req, res, COMFY, '/comfy', rest, req.method, headers, body);
     });
+    return;
+  }
+
+  if (pathname === '/hair/status') {
+    sendJson(res, 200, hairStatus());
+    return;
+  }
+
+  if (pathname === '/hair/chain' && req.method === 'POST') {
+    postHairChain(req, res);
     return;
   }
 
