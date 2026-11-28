@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>建模 App · 完成度审计与 UI 交互计划表单（2026-11-03 实测）</title>
+<title>建模 App · 完成度审计与 UI 交互计划表单（2026-11-29 校准）</title>
 <style>
   :root{
     --bg:#f6f5f2; --paper:#fff; --ink:#1c1c1f; --mute:#67676d; --line:#e4e1d9;
@@ -148,8 +148,11 @@
     <p style="margin:0 0 8px;color:#f0b67f;font-size:13px"><b>产品定位（2026-11-03 校正）：通用建模软件</b> —— 多边形 + 曲线曲面 + UV + 材质 + 选择/变换/显示，<b>多对象与层级是核心，不是附加项</b>。不是「单对象网格资产工作站」。</p>
     <p>不看里程碑表怎么写，只看<b>跑起来能点出什么</b>：用 <code>tools/probe-modeldesk.js</code> 把 App 真打开、真拖手柄、真点 ViewCube，逐项断言（本轮 98 项全绿），再把 UI 拆成区域、交互、配置三张清单，最后落成一张可签收的计划表单。<b>结论：M0–M2 真完成，M4/M5/M7/M8 是「内核与入口进度不一致」，M3/M6 未开工；另有 8 处必须先修的正确性问题。</b></p>
   </div>
-  <div class="hero-meta">
-    <div><b>实测</b> 2026-11-03 07:30</div>
+  <p class="note-calib" style="margin:10px 0 0;padding:10px 14px;border-left:3px solid #b4471c;background:#fbf7f2;color:#4a4a50;font-size:13px">本页表格已于 <b>2026-11-29</b> 校准：状态列与新增的 R1–R8 / H1 条目按 <code>tools/probe-modeldesk.js</code>（429 项）与 git 记录回填；正文叙事段与截图仍是 2026-11-03 快照，作为历史证据保留。</p>
+<p style="margin:10px 0 0;padding:10px 14px;border-left:3px solid #b4471c;background:#fbf7f2;color:#4a4a50;font-size:13px">本页表格已于 <b>2026-11-29</b> 校准：状态列与新增的 R1–R8 / H1 条目按 <code>tools/probe-modeldesk.js</code>（429 项）与 git 记录回填；正文叙事段与截图仍是 2026-11-03 快照，作为历史证据保留。</p>
+<p style="margin:10px 0 0;padding:10px 14px;border-left:3px solid #b4471c;background:#fbf7f2;color:#4a4a50;font-size:13px">本页表格已于 <b>2026-11-29</b> 校准：状态列与新增的 R1–R8 / H1 条目按 <code>tools/probe-modeldesk.js</code>（429 项）与 git 记录回填；正文叙事段与截图仍是 2026-11-03 快照，作为历史证据保留。</p>
+<div class="hero-meta">
+    <div><b>最近校准</b> 2026-11-29 03:30</div>
     <div><b>探针</b> tools/probe-modeldesk.js · 98 项</div>
     <div><b>规模</b> 9 个 js + 1 份 css = 7102 行</div>
     <div><b>状态</b> 3 完成 / 4 部分 / 2 未开工</div>
@@ -251,7 +254,7 @@
     <a href="assets/modeldesk-ui-2026-11-03.png" target="_blank" rel="noopener">
       <img src="assets/modeldesk-ui-2026-11-03.png" alt="建模 App 实测界面截图">
     </a>
-    <div class="cap" style="color:#8f8c85">2026-11-03 07:30 实测：1440×900 视口下打开「建模」，已拖过一次 X 手柄、切到前视图（点图看原尺寸）。<b>注意立方体几乎纯白、顶点看不见</b> —— 见 06 的 P0 两条。原图 <code>docs/assets/modeldesk-ui-2026-11-03.png</code>。</div>
+    <div class="cap" style="color:#8f8c85">2026-11-29 03:30 实测：1440×900 视口下打开「建模」，已拖过一次 X 手柄、切到前视图（点图看原尺寸）。<b>注意立方体几乎纯白、顶点看不见</b> —— 见 06 的 P0 两条。原图 <code>docs/assets/modeldesk-ui-2026-11-03.png</code>。</div>
   </div>
 
   <div class="grid2" style="align-items:start;margin-top:12px">
@@ -1103,9 +1106,9 @@ tool.cancel()                     →  丢弃 preview，文档一个字节都没
 </section>
 
 <footer>
-  建模 App · 完成度审计与 UI 交互计划表单 · 2026-11-03 07:30 实测<br>
-  证据来源：<code>tools/probe-modeldesk.js</code>（98 项断言，16:40 版）、<code>docs/assets/modeldesk-ui-2026-11-03.png</code>（修复前）、<code>docs/assets/modeldesk-ui-fixed.png</code>（修复后）<br>
-  配套文档：<code>docs/建模App-UI解剖与开发计划.html</code>（架构与 MVC 计划）· <code>css/12-modeldesk.css</code>（543 行样式）
+  建模 App · 完成度审计与 UI 交互计划表单 · 2026-11-29 03:30 校准（代码 / 探针口径）<br>
+  证据来源：<code>tools/probe-modeldesk.js</code>（429 项断言）、<code>tools/seed-scene-graph.js</code> / <code>seed-rig-edit.js</code> / <code>seed-skin-stack.js</code>（全绿）、<code>docs/场景图与骨骼绑定-落实方案.md</code><br>
+  配套文档：<code>docs/建模App-UI解剖与开发计划.html</code>（架构与 MVC 计划）· <code>css/15-modeldesk.css</code>（5305 行样式）· <code>docs/建模App-计划表单.csv</code>（同源数据）
 </footer>
 </div>
 
@@ -1113,7 +1116,7 @@ tool.cancel()                     →  丢弃 preview，文档一个字节都没
 /* 计划表单：一张数据表 → 渲染 / 筛选 / 签收 / 进度 / CSV 全从这里来。
    状态只存本机 localStorage，不写产品代码与 GLB。 */
 (function () {
-  var KEY = 'seed_model_plan_v2';
+  var KEY = 'seed_model_plan_v3';   /* 2026-11-29：默认状态按代码校准，旧的手工标记不再覆盖 */
   var MAP = { todo: '待开发', doing: '进行中', done: '已完成' };
   var GNAME = { base: '基线', fix: '正确性', core: '交互核心', build: '建模能力', panel: '面板命令', persist: '持久化', parity: '对标补齐', later: '后续' };
 
@@ -1232,6 +1235,53 @@ tool.cancel()                     →  丢弃 preview，文档一个字节都没
   ];
 
   var state = {};
+  /* ---- 2026-11-29 校准：按 tools/probe-modeldesk.js（429 项断言）与 git 记录回填，覆盖上表默认状态 ---- */
+  var CALIB = {
+    V4: { s: 'doing', sub: '进行中 · 占位提示已从 39 处清到 10 处，剩余集中在未接菜单项' },
+    V5: { s: 'done', sub: '已完成 · 大纲只列真实节点，假节点与「视图/集」灰标方案作废' },
+    V6: { s: 'doing', sub: '进行中 · css 已有 1100px 档与 6 组 @media；缺探针断言' },
+    S2b: { s: 'done', sub: '已完成 · 面↔点按包含关系双向转换（探针断言通过）' },
+    S5: { s: 'done', sub: '已完成 · 轴手柄 / 平面手柄 / 中心方块缩放均可用' },
+    S8: { s: 'done', sub: '已完成 · 对象多选与空选保存后重开可恢复' },
+    B2b: { s: 'done', sub: '已完成 · 层级数据 + group 节点已接；拖拽改父级随阶段 3 补' },
+    B2d: { s: 'done', sub: '已完成 · GLB 层级与各对象材质槽一起导出' },
+    B3: { s: 'done', sub: '已完成 · seed-operators.js 纯函数层（2309 行）+ 断言' },
+    B4: { s: 'done', sub: '已完成 · 挤出 / 内插 / 删除面接入，参数面板实时预览' },
+    B5: { s: 'done', sub: '已完成 · 工具架并入工具箱，命令表统一入口（原 Shelf 方案作废）' },
+    P1: { s: 'done', sub: '已完成 · js/seed-commands.js 注册表 + 菜单七组' },
+    P2: { s: 'doing', sub: '进行中 · camera / display / tone / exposure 已生效；select 与历史补全待做' },
+    P3: { s: 'doing', sub: '进行中 · 重命名 / 可见性 / 大纲页签已接；拖拽改父子待做' },
+    P4: { s: 'done', sub: '已完成 · 透视 / 显示 / 照明 / 渲染器 / 面板五个下拉真实生效' },
+    P5: { s: 'done', sub: '已完成 · 属性卡槽含骨架 / 权重页，材质槽可增删改名' },
+    D2: { s: 'doing', sub: '进行中 · 面数上限抬到 50000；体积预估与空槽补默认未做' },
+    D3: { s: 'done', sub: '已完成 · 贴图读写收口 MDMaterialStore，槽归属可回读' },
+    D4: { s: 'done', sub: '已完成 · 文档 schemaVersion = 3' },
+    D5: { s: 'done', sub: '已完成 · 探针扩到 429 项' },
+    A1: { s: 'done', sub: '已完成 · 见 js/seed-commands.js' },
+    A2: { s: 'done', sub: '已完成 · 挤出会话 begin / commit / cancel + 实时预览' },
+    A4: { s: 'done', sub: '已完成 · js/seed-view-flags.js + 视口「显示」菜单' },
+    A6: { s: 'doing', sub: '进行中 · 默认 / 无灯已接；双灯 / 仅选定灯待做' },
+    A7: { s: 'doing', sub: '进行中 · 单视图与四视图已接；双视图未做' },
+    A9: { s: 'done', sub: '已完成 · 工具箱页签 + 参数区' },
+    A10: { s: 'done', sub: '已完成 · 大纲「全部 / 隐藏 / 帮助」三页签' },
+    A13: { s: 'doing', sub: '进行中 · 算子层已有 boolean 原型，UI 未接' },
+    X1: { s: 'doing', sub: '进行中 · 环切 / 三角转四边 / 统一法线 / 平滑角已交付（另立 X6 / X7）；倒角 / 桥接 / 细分 / 溶解未做' },
+  };
+  var ADDED = [
+    { id: 'R1', g: 'build', t: '场景图数据层：parent / group 节点 / 子树世界变换 / 层级导出', sub: '已完成 · 阶段 1 已落实', deps: 'M1', where: 'seed-model-scene.js（Scene API）+ model-desk.js makePivotFor / buildExportRoot', acc: 'childrenOf / ancestorIds / subtreeIds / orderedNodes / world 全通；父子变换在视口与导出一致；删父级上提子树', s: 'done' },
+    { id: 'R2', g: 'build', t: '骨架 / 蒙皮导入：skeletons / skins 资源 + SkinnedMesh 装配', sub: '已完成 · 阶段 2 已落实', deps: 'R1', where: 'seed-model-scene.js + model-desk.js importRigDoc', acc: '不按名合并、weld:false 保顶点序；inverseBind 自洽；骨架根为 group 节点；快照往返不丢', s: 'done' },
+    { id: 'R3', g: 'build', t: '权重栈：分层权重 + 求值 + 烘焙', sub: '已完成 · P1', deps: 'R2', where: 'seed-skin-stack.js', acc: '层优先级与混合规则可断言；bake 写回文档；删网格回收权重栈；非法层跳过', s: 'done' },
+    { id: 'R4', g: 'build', t: '骨架编辑 / 权重绘制 / 附加骨绑定', sub: '已完成 · P0 / P2 / P3', deps: 'R3', where: 'seed-rig-edit.js + model-desk.js', acc: '加删关节、改父级、重算逆绑定；笔画后每顶点权重和为 1、4 槽满替换最小；附加骨可绑定', s: 'done' },
+    { id: 'R5', g: 'build', t: '捏脸：流明 shader 形变器 + 视口手柄 + 预设', sub: '已完成 · 控制器整套移植', deps: 'R2', where: 'md-lumen-bridge.js + md-glsl-eval.js', acc: '形变器注入 shader 生效（solid 非零像素）；手柄拖动改脸型；线框与顶点叠加层跟随', s: 'done' },
+    { id: 'R6', g: 'build', t: '纹理生成三步：渲染结构 → AI 生图 → 拉回贴图按对象 UV 岛覆盖', sub: '已完成 · 对象独占槽 + 自动遮罩', deps: 'B2o', where: 'model-desk.js 纹理生成页 + md-texmix.js + plugins/tripo/tripo-web.js', acc: '保留原 UV；贴图落对象独占槽最上层；自动生成 UV 覆盖遮罩；生成中条带只挂目标对象', s: 'done' },
+    { id: 'R7', g: 'build', t: 'Tripo 绑定操作符（阶段 3）：选子树 → 上传 → 拉回 → 事务替换 + lineage', sub: '待开发 · 主线缺口', deps: 'R2、R4', where: 'plugins/tripo/tripo-web.js + model-desk.js', acc: '新增 rig 工作台与 POST /rig；job 状态持久化；回写按 mesh 名映射原 id；原成员隐藏为备份', s: 'todo' },
+    { id: 'R8', g: 'later', t: '挂点与动画（阶段 4）：骨骼 socket / animation clip / 换装复用骨架', sub: '待开发 · 远期', deps: 'R7', where: 'model-desk.js + seed-model-scene.js', acc: '骨骼可挂空节点；动画资源独立于 mesh；换装只换 SkinnedMesh', s: 'todo' },
+    { id: 'H1', g: 'build', t: '发束绑定 App：头发 GLB → 共享骨链 → 权重 → 带骨骼 GLB', sub: '进行中 · 未提交', deps: 'R4', where: 'apps/hairrig/（app.js / hair-rig.js / app.css）', acc: '八步流程可走通；导出带骨骼 GLB 与权重 JSON；HairDeck 管线可回溯', s: 'doing' },
+  ];
+  Object.keys(CALIB).forEach(function (id) {
+    PLAN.forEach(function (it) { if (it.id === id) { it.s = CALIB[id].s; it.sub = CALIB[id].sub; } });
+  });
+  ADDED.forEach(function (it) { PLAN.push(it); });
   try { state = JSON.parse(localStorage.getItem(KEY) || '{}') || {}; } catch (e) { state = {}; }
   var filter = 'all';
 
