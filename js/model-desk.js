@@ -1597,6 +1597,44 @@
     return true;
   }
 
+  /* 确认框：用于「删资产」这类不可随手撤销的操作。复用 askText 的浮层外观与外壳定位，
+   * 只留取消 / 删除。删关卡尤其需要一句说明 —— 资产库里它进的是回收站，
+   * 但用户按下去时并不知道这一点。 */
+  function askConfirm(title, detail, onOk) {
+    closeAskText();
+    var app = document.querySelector('.md-app');
+    if (!app) return false;
+    var box = document.createElement('div');
+    box.id = 'mdAskText';
+    box.className = 'md-drop md-asktext';
+    box.innerHTML = '<div class="md-mtitle">' + esc(title) + '</div>' +
+      '<div class="md-asktext-d">' + esc(detail || '') + '</div>' +
+      '<div class="md-asktext-ops"><button type="button" class="md-asktext-b" data-md-ask="cancel">取消</button>' +
+      '<button type="button" class="md-asktext-b primary danger" data-md-ask="ok">删除</button></div>';
+    app.appendChild(box);
+    var ar = app.getBoundingClientRect();
+    box.style.left = Math.max(8, Math.round((ar.width - (box.offsetWidth || 240)) / 2)) + 'px';
+    box.style.top = Math.max(8, Math.round(ar.height * 0.32)) + 'px';
+    var done = false;
+    function finish(ok) {
+      if (done) return;
+      done = true;
+      if (box.parentNode) box.parentNode.removeChild(box);
+      if (ok) onOk();
+    }
+    box.addEventListener('click', function (e) {
+      var b = e.target && e.target.closest ? e.target.closest('[data-md-ask]') : null;
+      if (b) finish(b.dataset.mdAsk === 'ok');
+    });
+    box.addEventListener('keydown', function (e) {
+      e.stopPropagation();
+      if (e.key === 'Escape') { e.preventDefault(); finish(false); }
+      else if (e.key === 'Enter') { e.preventDefault(); finish(true); }
+    });
+    var okBtn = box.querySelector('[data-md-ask="ok"]');
+    if (okBtn) okBtn.focus();
+    return true;
+  }
   function openNodeMenu(nodeId, clientX, clientY) {
     closeCtxMenu();
     if (!st.doc) return;
@@ -11686,6 +11724,10 @@
       dockRenameLevel(t.dataset.mdCbRename);
       return;
     }
+    if (t.dataset.mdCbDel) {
+      dockDeleteLevel(t.dataset.mdCbDel);
+      return;
+    }
     if (t.dataset.mdSoftreset) {
       resetSoftCurve();
       return;
@@ -14209,6 +14251,57 @@
     });
     return true;
   }
+  /* 内容浏览器里删关卡：把这一关的资产从库里删掉（桌面端进回收站，不是物理抹除）。
+   *
+   * 有一件事必须顺手做：如果当前场景还挂着这一关（lv.assetId 指向它），
+   * 就把这个引用清掉。否则库里没有了、关卡还指着一个幽灵资产，
+   * 再按「保存关卡」会拿旧 id 去写，行为取决于 assetPut 的实现，等于埋雷。
+   * 注意这里**不删文档里的关卡本身**：关卡和它的对象都还在场景里，
+   * 删的只是「库里的那一份存档」。要连场景里的关卡一起去掉，走关卡面板的 ✕。 */
+  function dockDeleteLevel(assetId) {
+    var a = null;
+    (st.dockAssets || []).forEach(function (x) { if (!a && x.id === assetId) a = x; });
+    if (!a) return false;
+    var d = deskApi();
+    if (!d || typeof d.assetRemove !== 'function') {
+      setStatus('这一版删不了资产：网页版没有模型库，桌面端需重启以加载新接口', true);
+      return false;
+    }
+    var base = dockAssetBase(a);
+    var lvid = levelIdOfAsset(a);
+    askConfirm('删除关卡「' + base + '」',
+      '库里的这份关卡存档会被删掉（桌面端进回收站，可还原）。' +
+      (lvid ? '当前场景里的「' + base + '」及其对象不受影响，只解除与这份存档的关联。'
+            : '当前场景里没有关联这一关。'),
+      function () {
+        setStatus('正在删除「' + base + '」…');
+        Promise.resolve(d.assetRemove([a.id])).then(function (r) {
+          if (!(r && r.ok)) {
+            var why = (r && (r.message || (r.failed && r.failed[0] &&
+              (r.failed[0].message || r.failed[0].error)))) || '未知原因';
+            setStatus('删除失败：' + why, true);
+            return;
+          }
+          /* 解除文档引用：只清 assetId，关卡与对象原样留着 */
+          var unlinked = false;
+          if (lvid) {
+            var S = SeedModel.Scene;
+            var lv = (S && S.levelById) ? S.levelById(st.doc, lvid) : null;
+            if (lv && lv.assetId) { lv.assetId = ''; unlinked = true; }
+            if (unlinked) paintOutline();
+          }
+          delete st.dockThumbs[a.id];
+          st.dockAssets = (st.dockAssets || []).filter(function (x) { return x.id !== a.id; });
+          paintDock();
+          refreshDockAssets();
+          setStatus('已删除库里的「' + base + '」' +
+            (unlinked ? '，场景里那一关仍在，已解除与存档的关联' : ''));
+        }).catch(function (e) {
+          setStatus('删除失败：' + String((e && e.message) || e), true);
+        });
+      });
+    return true;
+  }
   function dockAssetHtml(a) {
     var th = st.dockThumbs[a.id];
     var ext = String(a.ext || '').toLowerCase();
@@ -14228,6 +14321,8 @@
           (lv ? '清空场景并打开这一关' : '清空场景并载入这个模型') + '">打开</button>' +
         (lv ? '<button type="button" class="md-cb-btn" data-md-cb-rename="' + esc(a.id) + '"' +
           ' title="改这一关的名字：库里资产名与当前场景的关卡名一起改，否则两边对不上">改名</button>' : '') +
+        (lv ? '<button type="button" class="md-cb-btn del" data-md-cb-del="' + esc(a.id) + '"' +
+          ' title="从模型库删掉这份关卡存档（进回收站，可还原）；场景里那一关与对象不受影响">删除</button>' : '') +
       '</div>'
       : '<div class="md-cb-acts"><span class="md-cb-tag" title="暂只支持 GLB / GLTF / OBJ">暂不支持 ' + esc(ext.toUpperCase() || '该格式') + '</span></div>';
     return '<article class="md-cb-card' + (lv ? ' md-cb-level' : '') + '" data-md-cb-id="' + esc(a.id) + '">' +

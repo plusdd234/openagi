@@ -5754,3 +5754,16 @@ label.md-pb-tbtn:focus-visible { outline: 1px solid #b9d6f2; outline-offset: 1px
 .md-app .md-asktext-b:hover { background: #eef1f4; }
 .md-app .md-asktext-b.primary { border-color: #9fc4ee; background: rgba(43,124,211,.1); color: #1d5fa5; font-weight: 600; }
 .md-app .md-asktext-b.primary:hover { background: rgba(43,124,211,.16); }
+/* 确认框的说明行：删资产这类操作要写清「删的是什么、什么不受影响」，
+   一行小字比一串括号可靠。 */
+.md-app .md-asktext-d {
+  margin-top: 6px; font-size: 10.5px; line-height: 1.6; color: #5a6068;
+  max-width: 268px; white-space: normal;
+}
+.md-app .md-asktext-b.primary.danger {
+  border-color: #e8b0ab; background: rgba(201,52,42,.1); color: #b02015;
+}
+.md-app .md-asktext-b.primary.danger:hover { background: rgba(201,52,42,.16); }
+/* 关卡卡片上的「删除」：比「置于 / 打开」轻一档，不抢主按钮，但悬停要变红 */
+.md-cb-btn.del { color: #8a4040; }
+.md-cb-btn.del:hover { background: #fdf1f0; border-color: #e8b0ab; color: #b02015; }
