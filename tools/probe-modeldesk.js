@@ -5955,71 +5955,83 @@ Connections:  {
     '拖面：渲染缓冲按 UV 拆点映射回写，模型不炸开',
     JSON.stringify(faceDrag));
 
-  /* 右侧页头两颗独立开关：细节面板与工具箱默认同时显示，各自可取消；
-   * 只留一块时铺满整列；底部卡槽固定在细节面板底部。 */
+  /* 右侧页头两颗**单选页签**：点哪块切到哪块，另一块收起（互斥）。
+   * 这里量的是「切换后整列是否只剩一块、是否铺满、按钮态是否只有一颗亮」。 */
   const propsTab = await page.evaluate(() => {
     const mb = document.querySelector('[data-md-editor-btn="model"]');
     if (mb && window.modelDesk.getState().editor !== 'model') mb.click();
     const pt = document.getElementById('mdPropsToggle'), tt = document.getElementById('mdToolboxToggle');
-    const right = document.querySelector('.md-right');
     const props = document.querySelector('.md-props'), tb = document.querySelector('.md-tb');
-    if (!window.modelDesk.getState().showProps) pt.click();
+    const vis = el => getComputedStyle(el).display !== 'none';
+    const H = el => Math.round(el.getBoundingClientRect().height);
+    const rightH = Math.round(document.querySelector('.md-right').getBoundingClientRect().height);
+
+    /* 点「工具箱」= 关细节 + 开工具箱 */
     if (!window.modelDesk.getState().showToolbox) tt.click();
     const dock = document.getElementById('mdPropDock');
-    const pr0 = props.getBoundingClientRect(), tr0 = tb.getBoundingClientRect();
+    const out = {
+      toToolbox: {
+        tb: vis(tb), props: vis(props),
+        tbH: H(tb), rightH,
+        chips: [pt.classList.contains('on'), tt.classList.contains('on')],
+        state: [window.modelDesk.getState().showProps, window.modelDesk.getState().showToolbox],
+        title: document.getElementById('mdRightTitle').textContent
+      }
+    };
+    /* 点「细节面板」= 关工具箱 + 开细节 */
+    pt.click();
+    const pr0 = props.getBoundingClientRect();
     const dr = dock.getBoundingClientRect();
     const params = document.getElementById('mdParams').getBoundingClientRect();
     const onBtn = dock.querySelector('.md-pdock-b.on[data-md-page]');
-    const out = {
-      both: getComputedStyle(props).display !== 'none' && getComputedStyle(tb).display !== 'none',
-      stacked: pr0.top >= tr0.bottom - 1,
+    out.toProps = {
+      tb: vis(tb), props: vis(props),
+      propsH: H(props), rightH,
       chips: [pt.classList.contains('on'), tt.classList.contains('on')],
-      pressed: [pt.getAttribute('aria-pressed'), tt.getAttribute('aria-pressed')],
       state: [window.modelDesk.getState().showProps, window.modelDesk.getState().showToolbox],
-      heights: [Math.round(tr0.height), Math.round(pr0.height)],
+      title: document.getElementById('mdRightTitle').textContent,
       paramsVisible: params.height > 40,
-      pages: Array.from(dock.querySelectorAll('.md-pdock-b[data-md-page]')).map(b => b.dataset.mdPage),
-      dockWidths: Array.from(dock.querySelectorAll('.md-pdock-b[data-md-page]'))
-        .filter(b => !b.hidden).map(b => Math.round(b.getBoundingClientRect().width)),
-      activePage: onBtn ? onBtn.dataset.mdPage : '',
       dockH: Math.round(dr.height),
       dockBottomGap: Math.round(pr0.bottom - dr.bottom),
-      paramsAboveDock: params.bottom <= dr.top + 1,
-      hideClasses: [right.classList.contains('hide-tb'), right.classList.contains('hide-props')]
+      paramsAboveDock: params.bottom <= dr.top + 1
     };
-    /* 取消工具箱：细节面板独占整列 */
-    tt.click();
-    out.onlyProps = {
-      tbGone: getComputedStyle(tb).display === 'none',
-      propsH: Math.round(props.getBoundingClientRect().height),
-      chipOn: tt.classList.contains('on')
-    };
-    /* 再取消细节面板：两块都收起，右栏只剩页头 */
+    out.pages = Array.from(dock.querySelectorAll('.md-pdock-b[data-md-page]')).map(b => b.dataset.mdPage);
+    out.dockWidths = Array.from(dock.querySelectorAll('.md-pdock-b[data-md-page]'))
+      .filter(b => !b.hidden).map(b => Math.round(b.getBoundingClientRect().width));
+    out.activePage = onBtn ? onBtn.dataset.mdPage : '';
+    /* 点当前已是的那一块：不做事（页签不是开关） */
+    const before = JSON.stringify([window.modelDesk.getState().showProps, window.modelDesk.getState().showToolbox]);
     pt.click();
-    out.none = {
-      propsGone: getComputedStyle(props).display === 'none',
-      state: [window.modelDesk.getState().showProps, window.modelDesk.getState().showToolbox]
-    };
-    /* 恢复同时显示，别把状态留给后面的用例 */
-    pt.click(); tt.click();
-    out.restored = getComputedStyle(props).display !== 'none' && getComputedStyle(tb).display !== 'none' &&
-      pt.classList.contains('on') && tt.classList.contains('on');
+    out.idempotent = JSON.stringify([window.modelDesk.getState().showProps, window.modelDesk.getState().showToolbox]) === before;
+    /* 来回切两次，状态仍互斥 */
+    tt.click(); pt.click();
+    out.pingpong = [vis(tb), vis(props)];
     return out;
   });
-  check(propsTab.both && propsTab.stacked && propsTab.chips[0] && propsTab.chips[1] &&
-    propsTab.pressed[0] === 'true' && propsTab.pressed[1] === 'true' &&
-    propsTab.state[0] === true && propsTab.state[1] === true &&
-    propsTab.heights[0] > 110 && propsTab.heights[1] > 110 && propsTab.paramsVisible,
-    '细节面板与工具箱默认同时显示，页头两颗页签都可选中',
-    JSON.stringify(propsTab));
-  check(propsTab.onlyProps.tbGone && !propsTab.onlyProps.chipOn &&
-    propsTab.onlyProps.propsH > propsTab.heights[1] && propsTab.none.propsGone &&
-    propsTab.none.state[0] === false && propsTab.restored,
-    '页签可分别取消：取消工具箱后细节面板铺满，两块都能收起再打开',
-    JSON.stringify({ onlyProps: propsTab.onlyProps, none: propsTab.none, restored: propsTab.restored }));
-  check(propsTab.dockH >= 50 && propsTab.dockBottomGap <= 1 && propsTab.paramsAboveDock,
+  check(propsTab.toToolbox.tb && !propsTab.toToolbox.props &&
+    propsTab.toToolbox.tbH > propsTab.toToolbox.rightH * 0.85 &&
+    propsTab.toToolbox.chips[0] === false && propsTab.toToolbox.chips[1] === true &&
+    propsTab.toToolbox.state[0] === false && propsTab.toToolbox.state[1] === true &&
+    propsTab.toToolbox.title === '建模工具箱',
+    '点「工具箱」：细节面板收起、工具箱铺满整列，只有工具箱那颗亮',
+    JSON.stringify(propsTab.toToolbox));
+  check(propsTab.toProps.props && !propsTab.toProps.tb &&
+    propsTab.toProps.propsH > propsTab.toProps.rightH * 0.85 &&
+    propsTab.toProps.chips[0] === true && propsTab.toProps.chips[1] === false &&
+    propsTab.toProps.state[0] === true && propsTab.toProps.state[1] === false &&
+    propsTab.toProps.title === '细节面板' && propsTab.toProps.paramsVisible,
+    '点「细节面板」：工具箱收起、细节面板铺满整列，只有细节那颗亮',
+    JSON.stringify(propsTab.toProps));
+  check(propsTab.idempotent && propsTab.pingpong[0] === false && propsTab.pingpong[1] === true,
+    '点当前已显示的那一块不做事；来回切换始终保持「恰好一块可见」',
+    JSON.stringify({ idem: propsTab.idempotent, pingpong: propsTab.pingpong }));
+  check(propsTab.toProps.dockH >= 50 && propsTab.toProps.dockBottomGap <= 1 &&
+    propsTab.toProps.paramsAboveDock,
     '底部功能页卡槽固定在细节面板底部（内容区在其上方滚动）',
-    JSON.stringify({ h: propsTab.dockH, gap: propsTab.dockBottomGap, above: propsTab.paramsAboveDock }));
+    JSON.stringify({
+      h: propsTab.toProps.dockH, gap: propsTab.toProps.dockBottomGap,
+      above: propsTab.toProps.paramsAboveDock
+    }));
   check(propsTab.pages.join(',') === 'object,material,modifier,component,rig,weight,render' &&
     propsTab.activePage === 'object' &&
     propsTab.dockWidths.length >= 4 && propsTab.dockWidths.every(w => w >= 34),

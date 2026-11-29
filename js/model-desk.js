@@ -926,9 +926,12 @@
       '      </div>',
       '    </div>',
       '    <aside class="md-right">',
+      /* 右侧栏是**单选页签**：任一时刻只显示一块，点哪块就切到哪块（互斥）。
+       * 两个按钮因此不能用「勾选框」长相 —— 勾选框会说「可以同时勾」，
+       * 而这里点「工具箱」的含义是「关掉细节面板、打开工具箱」。 */
       '      <div class="md-panel-h md-right-h"><span class="md-right-t" id="mdRightTitle">建模工具箱</span><em id="mdTbMode">对象</em>' +
-      '        <button type="button" class="md-panelsw on" id="mdPropsToggle" aria-pressed="true" title="显示 / 隐藏细节面板（与工具箱互不影响）"><i></i><span>细节</span></button>' +
-      '        <button type="button" class="md-panelsw on" id="mdToolboxToggle" aria-pressed="true" title="显示 / 隐藏工具箱（与细节面板互不影响）"><i></i><span>工具</span></button>' +
+      '        <button type="button" class="md-otab md-propstog on" id="mdPropsToggle" aria-pressed="true" title="切到细节面板（工具箱会收起）">细节面板</button>' +
+      '        <button type="button" class="md-otab md-propstog" id="mdToolboxToggle" aria-pressed="false" title="切到工具箱（细节面板会收起）">工具箱</button>' +
       '        <button type="button" class="md-wb-phbtn" data-md-panel="right" title="折叠 / 展开右侧面板" aria-pressed="true">◨</button></div>',
       '      <section class="md-tb">',
       '        <div class="md-blockh"><b id="mdTbBlockTitle">建模工具箱</b><em id="mdTbBlockMode"></em></div>',
@@ -1013,12 +1016,6 @@
       propDockHtml(),
       '        </nav>',
       '      </section>',
-      '      <div class="md-right-empty">' +
-      '        <b>两块面板都收起了</b>' +
-      '        <span>细节面板与工具箱是独立开关：可以只留一块，也可以两块同时开。</span>' +
-      '        <button type="button" class="md-panelsw" data-md-showpanel="props"><i></i><span>显示细节面板</span></button>' +
-      '        <button type="button" class="md-panelsw" data-md-showpanel="toolbox"><i></i><span>显示工具箱</span></button>' +
-      '      </div>',
       '    </aside>',
       '  </div>',
       /* 覆盖层（基础体 / 材质槽 / 打开列表）挂在 .md-app 上，**不是**挂在 .md-stage 里。
@@ -6000,26 +5997,49 @@
   /* 两块内容的显隐只挂 .md-right 上的 hide-* 类：
    * .md-tb / .md-props 自己带 display:flex，直接写 hidden 会被作者样式盖掉。 */
   function applyRightPanels() {
+    /* 互斥不变式：任一时刻恰好一块可见。绘制模式下细节面板不存在，只能是工具箱。
+     * 兜底放在这里而不是各个调用点 —— 调用点很多（模式切换 / 命令 / 恢复布局），
+     * 只要有一处忘了配平，右栏就会出现空白列或两块同开。 */
+    if (st.editor === 'paint') {
+      st.showProps = false;
+      st.showToolbox = true;
+    } else if (!st.showToolbox) {
+      st.showProps = true;
+    } else if (st.showProps && st.showToolbox) {
+      /* 两块都真：以「刚被点的那块」为准说不清，退到工具箱 —— 它是操作入口 */
+      st.showProps = false;
+    } else if (!st.showProps && !st.showToolbox) {
+      st.showProps = true;
+    }
     var right = document.querySelector('.md-right');
     var sec = document.querySelector('.md-tb');
     if (right) {
       right.classList.toggle('hide-props', !propsShown());
       right.classList.toggle('hide-tb', !st.showToolbox);
-      right.classList.toggle('hide-both', !propsShown() && !st.showToolbox);
+      right.classList.remove('hide-both');
     }
     if (sec) sec.classList.toggle('is-paint', st.tbKind === 'paint');
     syncRightChrome();
   }
 
+  /* 右侧栏切块：点哪块显示哪块，另一块收起 —— 单窗格直接切换。
+   * 返回 false 表示当前上下文没有这一块（绘制模式下的细节面板）。 */
+  function setRightPane(which) {
+    var wantProps = which === 'props';
+    if (wantProps && st.editor === 'paint') return false;
+    st.showProps = wantProps;
+    st.showToolbox = !wantProps;
+    applyRightPanels();
+    if (wantProps) paintParams();
+    requestRender(0);
+    return true;
+  }
+
   /* 需要「让用户看到细节面板」的地方（组件加完 / 命令面板）统一走这里，
    * 不再把 tbKind 当成显隐开关。 */
   function revealProps() {
-    if (st.editor === 'paint') return false;
-    st.showProps = true;
-    applyRightPanels();
-    paintParams();
-    requestRender(0);
-    return true;
+    /* 「让用户看到细节面板」= 切到细节面板（工具箱随之收起），不是把两块都点亮 */
+    return setRightPane('props');
   }
 
   /* 绘画工具箱内部只有两个页签：笔刷参数 / 材质图层。
@@ -11602,25 +11622,18 @@
       toggleWorkbenchPanel(t.dataset.mdPanel);
       return;
     }
+    /* 右侧栏两块是单选页签：点「工具箱」= 关掉细节面板并打开工具箱，反之亦然。
+     * 点当前正在显示的那一块不做事（页签不是开关）。 */
     if (t.id === 'mdPropsToggle') {
-      st.showProps = !propsShown();
-      applyRightPanels();
-      paintParams();
-      requestRender(0);
+      if (!propsShown()) setRightPane('props');
       return;
     }
     if (t.id === 'mdToolboxToggle') {
-      st.showToolbox = !st.showToolbox;
-      applyRightPanels();
-      requestRender(0);
+      if (!st.showToolbox) setRightPane('toolbox');
       return;
     }
     if (t.dataset.mdShowpanel) {
-      if (t.dataset.mdShowpanel === 'props') st.showProps = true;
-      else st.showToolbox = true;
-      applyRightPanels();
-      paintParams();
-      requestRender(0);
+      setRightPane(t.dataset.mdShowpanel === 'props' ? 'props' : 'toolbox');
       return;
     }
     /* 组件自画面板上的按钮（表情预设 / 移除某个形态键）：只认 data-md-cev，
