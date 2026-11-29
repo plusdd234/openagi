@@ -1647,6 +1647,50 @@ button.md-vpi:disabled { opacity: .35; cursor: default; }
   text-shadow: 0 1px 2px #000;
 }
 
+/* 左栏：共享这张贴图的组件。只读导航 —— 点一行切到那个对象，
+   画布上只高亮它占的部位，其余共用者以淡蓝轮廓作参照。 */
+.md-uv-comps {
+  flex: 0 0 196px; width: 196px; overflow-y: auto; overflow-x: hidden;
+  display: flex; flex-direction: column;
+  background: #f9fafb; border-right: 1px solid #e3e6ea;
+  font-size: 10.5px;
+}
+.md-uv-comps::-webkit-scrollbar { width: 9px; }
+.md-uv-comps::-webkit-scrollbar-thumb { background: #fbfbfc; border-radius: 5px; border: 2px solid #e3e6ea; }
+.md-uvc-h {
+  position: sticky; top: 0; z-index: 2; flex: 0 0 auto;
+  height: 27px; display: flex; align-items: center; gap: 6px; padding: 0 9px;
+  background: #f9fafb; border-bottom: 1px solid #e3e6ea;
+  color: #2a2f36; font-size: 11px;
+}
+.md-uvc-h em {
+  margin-left: auto; font-style: normal; font-size: 9.5px; color: #6a7488;
+  min-width: 16px; height: 14px; line-height: 14px; padding: 0 4px;
+  border-radius: 7px; background: #eceef2; text-align: center;
+}
+.md-uvc-list { display: grid; gap: 1px; padding: 6px; }
+.md-uvc-row {
+  display: flex; align-items: center; gap: 7px; width: 100%; min-height: 24px;
+  padding: 0 7px; border: 1px solid transparent; border-radius: 3px;
+  background: transparent; color: #3b4147; font: inherit; font-size: 10.5px;
+  text-align: left; cursor: pointer;
+}
+.md-uvc-row > i {
+  flex: 0 0 auto; width: 7px; height: 7px; border-radius: 50%;
+  background: #c8ced6; box-shadow: inset 0 0 0 1px #b9c0c8;
+}
+.md-uvc-row > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.md-uvc-row > b { margin-left: auto; font-size: 9.5px; font-weight: 400; color: #8a9098; }
+.md-uvc-row:hover { background: #fbfbfc; border-color: #eceef2; }
+.md-uvc-row.on { background: #fdf1de; border-color: #e8b96a; color: #8a5a00; }
+.md-uvc-row.on > i { background: #e88a00; box-shadow: inset 0 0 0 1px #cf7a00; }
+.md-uvc-row.on > b { color: #a9761f; }
+.md-uvc-note {
+  margin-top: auto; padding: 8px 9px 10px;
+  font-size: 9.5px; line-height: 1.55; color: #8a9098;
+}
+.md-uvc-note b { color: #2a2f36; font-weight: 600; }
+
 .md-uv-kit {
   flex: 0 0 224px; width: 224px; overflow-y: auto; overflow-x: hidden;
   background: #f9fafb; border-left: 1px solid #e3e6ea;

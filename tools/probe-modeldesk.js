@@ -3412,6 +3412,9 @@ Connections:  {
   check(uvLiveMap.imgReady && uvLiveMap.live && uvLiveMap.mapOn && uvLiveMap.green > 2000 &&
     /模型贴图/.test(uvLiveMap.label),
     'UV 底图取「视口里真正显示的那张」（材质贴图不在图层栈里也能显示）', JSON.stringify(uvLiveMap));
+  check(uvLiveMap.imgReady && uvLiveMap.live && uvLiveMap.mapOn && uvLiveMap.green > 2000 &&
+    /模型贴图/.test(uvLiveMap.label),
+    'UV 底图取「视口里真正显示的那张」（材质贴图不在图层栈里也能显示）', JSON.stringify(uvLiveMap));
 
 
 
@@ -8695,6 +8698,143 @@ Connections:  {
     if (shotWin || shotVp) info('截图', [shotWin, shotVp].filter(Boolean).join(' , '));
   } catch (e) { info('截图失败', String(e && e.message)); }
 
+  /* 11.9 共享贴图的组件（左栏）+ 独立重排并脱离原贴图
+   * 放在最后：这一段会新建对象、改材质槽，避免影响前面各段的场景假设。 */
+  const uvShare = await page.evaluate(async () => {
+    const API = window.modelDesk;
+    const d = API.__debug();
+    const sleep = ms => new Promise(r => setTimeout(r, ms));
+    const out = {};
+
+    /* 第二个对象：走真实菜单（创建 → 立方体… → 创建） */
+    const first = API.getDocument().nodes.filter(n => n.type === 'mesh').length;
+    document.querySelector('[data-md-menu="创建"]').click();
+    await sleep(200);
+    const drop = [...document.querySelectorAll('.md-drop')].filter(x => !x.hidden && !x.classList.contains('md-pop'))[0];
+    const boxItem = drop && [...drop.querySelectorAll('.md-mi')].find(x => x.dataset.mdcmd === 'prim:box');
+    if (boxItem) boxItem.click();
+    await sleep(320);
+    const go = document.querySelector('[data-md-act="prim-create"]');
+    if (go) go.click();
+    await sleep(650);
+    out.madeObj = API.getDocument().nodes.filter(n => n.type === 'mesh').length === first + 1;
+
+    /* 两个槽挂同一张图（同一个 Texture 对象 = 同一张图），这就是「共享一张贴图」 */
+    const cv = document.createElement('canvas');
+    cv.width = cv.height = 32;
+    const g2 = cv.getContext('2d');
+    g2.fillStyle = '#dd4422'; g2.fillRect(0, 0, 16, 32);
+    g2.fillStyle = '#2244dd'; g2.fillRect(16, 0, 16, 32);
+    const url = cv.toDataURL('image/png');
+    const img = new Image();
+    img.src = url;
+    await img.decode();
+    const tex = new THREE.Texture(img);
+    tex.needsUpdate = true;
+    /* 槽号不能写死：这一段跑在前面各段之后，文档里已经有好几个对象、槽号也涨到了 2+。
+     * 取「第一个对象」和「刚新建对象」各自的第一个槽，把它们指到同一张图上。 */
+    const doc = API.getDocument();
+    const S2 = window.SeedModel.Scene;
+    const meshNodes2 = doc.nodes.filter(n => n.type === 'mesh');
+    const slotOfNode = n => {
+      let m = null;
+      try { m = S2.getMesh(doc, { meshRef: n.meshRef, type: 'mesh' }); } catch (e) { m = null; }
+      return (m && m.faceSlots && m.faceSlots.length) ? (m.faceSlots[0] | 0) : 0;
+    };
+    const slotA = slotOfNode(meshNodes2[0]);
+    const slotB = slotOfNode(meshNodes2[meshNodes2.length - 1]);
+    doc.materials = doc.materials || {};
+    doc.materials.slotMaps = doc.materials.slotMaps || [];
+    doc.materials.slotMaps[slotA] = url;
+    doc.materials.slotMaps[slotB] = url;
+    /* 只写 slotMaps，不动材质：applySlotTexture 会把贴图挂到「所有视口对象的第 N 槽」，
+     * 这里的槽号来自不同对象，并不是每个 pivot 都有，硬挂会在 three 内部抛错。
+     * UV 编辑器读的就是 slotMaps（清单 / 参照轮廓 / 重采样源都走它），够用。 */
+    out.slots = [slotA, slotB];
+    window.modelDesk.uvCommand('refresh');
+    await sleep(400);
+
+    /* 关掉再打开，顺便量「打开耗时」 */
+    window.modelDesk.closeUVEditor();
+    await sleep(200);
+    const t0 = performance.now();
+    document.querySelector('[data-md-act="uv"]').click();
+    out.openMs = Math.round(performance.now() - t0);
+    await sleep(750);
+    out.opened = !!window.modelDesk.getState().uvOpen;
+
+    const host = document.getElementById('mdUvComps');
+    out.panelW = host ? Math.round(host.getBoundingClientRect().width) : 0;
+    out.panelBorder = host ? getComputedStyle(host).borderRightWidth : '';
+    out.head = host ? host.querySelector('.md-uvc-h').textContent.trim() : '';
+    out.rows = host ? [...host.querySelectorAll('.md-uvc-row')].map(r => r.dataset.uvcomp + (r.classList.contains('on') ? '*' : '')) : [];
+
+    /* 画布指纹：切换组件后画出来的 UV 必须不一样（看到的是另一个组件占的部位） */
+    const sig = () => {
+      const c = document.getElementById('mdUvCanvas');
+      const px = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
+      let h = 0, n = 0;
+      for (let i = 0; i < px.length; i += 97) { h = (h * 31 + px[i]) % 1000000007; n++; }
+      return h + ':' + n;
+    };
+    const sigBefore = sig();
+    out.beforeActive = API.getState().activeNodeId;
+    const other = host ? [...host.querySelectorAll('.md-uvc-row')].find(r => !r.classList.contains('on')) : null;
+    if (other) { other.click(); await sleep(800); }
+    out.afterActive = API.getState().activeNodeId;
+    out.switched = out.beforeActive !== out.afterActive;
+    out.rowsAfter = [...document.querySelectorAll('.md-uvc-row')].map(r => r.dataset.uvcomp + (r.classList.contains('on') ? '*' : ''));
+    out.sigChanged = sig() !== sigBefore;
+    out.ghost = !!API.uvState().ghost;
+
+    /* 独立重排：选中部位 → 重排 + 重采样 + 落到独占槽 */
+    const slot0 = API.uvState().slot;
+    const url0 = (API.getDocument().materials.slotMaps || [])[slot0] || '';
+    const uvBefore = Array.from(API.__debug().mesh.uvs.slice(0, 12));
+    const win = document.getElementById('mdUvWin');
+    win.querySelector('[data-uvact="selAll"]').click();
+    await sleep(300);
+    out.selFaces = API.getState().uvSelFaces;
+    win.querySelector('[data-uvact="detachRepack"]').click();
+    await sleep(1600);
+    const doc2 = API.getDocument();
+    const slot1 = API.uvState().slot;
+    const url1 = (doc2.materials.slotMaps || [])[slot1] || '';
+    out.detach = {
+      slot0, slot1,
+      urlChanged: url0 !== url1,
+      newIsPNG: url1.indexOf('data:image/png') === 0,
+      url0Len: url0.length, url1Len: url1.length,
+      uvChanged: uvBefore.join(',') !== Array.from(API.__debug().mesh.uvs.slice(0, 12)).join(','),
+      layers: (() => { try { return (d.mix.layersOf(slot1) || []).map(l => l.name); } catch (e) { return ['ERR']; } })(),
+      toast: (document.querySelector('#mdUvWin .md-uv-toast') || {}).textContent || ''
+    };
+    return out;
+  });
+  check(uvShare.madeObj && uvShare.opened && uvShare.openMs >= 0 && uvShare.openMs < 1500,
+    'UV 编辑器重新打开够快（贴图合成放到首帧之后，不在打开时同步合成大图）',
+    JSON.stringify({ madeObj: uvShare.madeObj, openMs: uvShare.openMs, opened: uvShare.opened }));
+  check(uvShare.panelW >= 150 && uvShare.panelBorder === '1px' &&
+    /共享这张贴图的组件/.test(uvShare.head) && uvShare.rows.length === 2,
+    '左栏列出「共享这张贴图的组件」：用同一张图的两个组件都在列表里',
+    JSON.stringify({ w: uvShare.panelW, head: uvShare.head, rows: uvShare.rows, slots: uvShare.slots }));
+  check(!!uvShare.ghost,
+    '切过去之后，其它共用者在这张贴图上占的部位以淡蓝轮廓画出来（不靠「显示其它槽」开关）',
+    JSON.stringify({ ghost: uvShare.ghost }));
+  check(uvShare.switched && uvShare.sigChanged &&
+    uvShare.rowsAfter.filter(x => x.endsWith('*')).length === 1 &&
+    uvShare.rowsAfter.filter(x => x.endsWith('*'))[0].indexOf(uvShare.afterActive) === 0,
+    '点列表里的组件切过去：激活对象与画布都换成它在这张贴图上占的部位',
+    JSON.stringify({
+      before: uvShare.beforeActive, after: uvShare.afterActive,
+      rows: uvShare.rowsAfter, sigChanged: uvShare.sigChanged, ghost: uvShare.ghost
+    }));
+  check(uvShare.detach.urlChanged && uvShare.detach.newIsPNG && uvShare.detach.uvChanged &&
+    uvShare.detach.url1Len > uvShare.detach.url0Len &&
+    uvShare.detach.layers.length === 1 && uvShare.detach.layers[0] !== '测试底图' &&
+    /不再引用原贴图/.test(uvShare.detach.toast),
+    '独立重排：重排 UV 后按旧 UV 重采样出新贴图并落到独占槽，旧图层栈清空（不再引用原贴图）',
+    JSON.stringify(uvShare.detach));
   check(errors.length === 0, '打开与操作期间无 pageerror', errors.slice(0, 3).join(' | '));
 
   await browser.close();

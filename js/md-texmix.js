@@ -2865,6 +2865,22 @@
       return done;
     }
 
+    /* 清空这一槽的图层栈 / 烘焙图 / 编辑层栈。
+     * 用途只有一个：「独立重排并脱离原贴图」把新图写成底座之后，旧图层必须撤场 ——
+     * 否则新底座上面还压着旧贴图那一层，视觉与导出都会把它再叠一遍，等于没脱离。
+     * 返回是否真的清掉了东西（调用方据此提示用户）。 */
+    function clearLayers(slot) {
+      var doc = docOf();
+      if (!doc) return false;
+      var prev = readCfg(doc, slot);
+      writeCfg(doc, slot, { v: 2, layers: [], baked: null });
+      if (global.TexStack && global.TexStack.clear) {
+        try { global.TexStack.clear(doc, slot); } catch (e) {}
+      }
+      try { composeAndApply(slot); } catch (e) {}
+      return !!(prev.layers.length || prev.baked);
+    }
+
     /* 导出用：这一槽「底座 + 图层 + 笔迹」的最终画布。
      * 没有图层 / 笔迹 / 烘焙图时返回 null，让调用方回落到材质上的基础贴图。 */
     function composedCanvas(slot) {
@@ -2892,6 +2908,8 @@
       /* 导出时判断「这一槽的底座还有没有别的来源」：有混合层就不能把 slotMaps 清成空，
        * 否则重开时 GLB 里的合成图会被当成底座、混合层再叠一遍。 */
       hasLayers: function (slot) { return readCfg(docOf(), slot).layers.length > 0; },
+      /* 清空整栈（底座不动）：独立重排脱离原贴图时用 */
+      clearLayers: clearLayers,
       /* 这一槽是否有「图层 / 烘焙图」需要保存时自动合成。
        * 导出前 glbTexSwap 会跳过这些槽：底座保持原样，避免笔迹被叠两次。 */
       needsBake: function (slot) {

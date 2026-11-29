@@ -16043,6 +16043,12 @@
     /* 材质图层栈：当前槽 / 只读层描述 / 单层预览都与材质页同一份状态，UV 不复制配置 */
     mix: MIX,
     setSlot: function (slot) { if (MIX) MIX.selectSlot(slot); },
+    /* 独立重排要把重采样出来的新图写成「这个对象独占槽」的底座：
+     * 读写统一走仓储（STORE），模块不自己拼 slotMaps 数组。 */
+    setSlotMap: STORE.setSlotMap,
+    applySlotTexture: applySlotTexture,
+    /* 新贴图是 data URL，要挂到材质上得先变成 Texture（仓储按 URL 共享解码，不重复解码） */
+    sharedTexture: STORE.sharedTexture,
     /* 按槽生成 UV 覆盖遮罩（白 = 采样区），P1 的遮罩编辑直接复用这条口径 */
     uvMask: uvMaskCanvas,
     /* UV 窗口「图像 → 投射烘焙」跳转：函数声明提升，这里拿得到后面的 openProjBake */
@@ -16447,6 +16453,9 @@
         tex: st.uv.tex,
         slot: st.uv.open ? (st.uv.slot >= 0 ? st.uv.slot : (MIX ? MIX.currentSlot() : 0)) : -1,
         showOther: !!st.uv.showOther,
+        /* 共用者参照轮廓画过了没有：画布层在 uvDrawGhost 里建缓存，
+         * 探针要能读到「淡蓝轮廓确实出来了」，不然只能看像素猜。 */
+        ghost: !!st.uv.ghostCache,
         preview: st.uv.preview || 'all',
         layers: (st.uv.open && MIX)
           ? MIX.layersOf(st.uv.slot >= 0 ? st.uv.slot : MIX.currentSlot())

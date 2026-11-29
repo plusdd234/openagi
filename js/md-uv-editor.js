@@ -119,6 +119,23 @@
     function uvCurrentSlot() {
       if (!st.uv.open && ctx.mix && ctx.mix.currentSlot) return ctx.mix.currentSlot() | 0;
       var s = st.uv.slot;
+      /* 换对象（新建 / 点大纲 / 左栏切组件）之后，st.uv.slot 还停在上一个对象的槽号，
+       * 而新网格根本不用这个槽 —— 于是「当前槽」读出来是一张空图：左栏只剩自己、
+       * 底图空白、独立重排报「取不到可用贴图」。这里以当前网格的 faceSlots 为准校一次，
+       * 不属于这张网格就退到它自己的第一个槽（并写回，免得每帧都算）。 */
+      var m = st.mesh;
+      if (m && m.faceSlots && m.faceSlots.length) {
+        var owned = false;
+        if (s != null && s >= 0) {
+          for (var i = 0; i < m.faceSlots.length; i++) {
+            if ((m.faceSlots[i] | 0) === (s | 0)) { owned = true; break; }
+          }
+        }
+        if (!owned) {
+          s = m.faceSlots[0] | 0;
+          st.uv.slot = s;
+        }
+      }
       if (s == null || s < 0) s = (ctx.mix && ctx.mix.currentSlot) ? ctx.mix.currentSlot() : 0;
       return s | 0;
     }
@@ -203,7 +220,313 @@
 
     /* 只读图层面板：按合成顺序列出当前槽的层。
      * 眼睛只改预览显隐（不写配置、不进历史），点行 = 只看这一层，再点回到合成。 */
-    function uvRenderLayerPanel() {
+  /* ---------- 共享贴图的组件（左栏） ----------
+   * 同一个材质槽可能被多个对象共用：它们共享同一张贴图，各占自己的 UV 区域。
+   * 这里算出「谁在用这张贴图」，点一行就切到那个对象；画布上只高亮它占的部位，
+   * 其余共用者以淡蓝轮廓作为参照画出来。 */
+  /* 当前槽用的这张图（空串 = 白模，没有贴图） */
+  function uvSlotImageUrl(slot) {
+    return ((st.doc && st.doc.materials && st.doc.materials.slotMaps) || [])[slot] || '';
+  }
+  /* 一个网格里「落在这张图上」的面下标。
+   * 有图：所有指向同一张图（地址相同）的槽都算 —— 复制出来的组件用的是自己的槽号，
+   * 但槽里放的是同一张图，对用户来说就是「共享这张贴图」；
+   * 没图（白模）：退回「同一槽号」，因为此时没有图可判断。 */
+  function uvFacesOnImage(mesh, slot, url) {
+    var out = [];
+    if (!mesh || !mesh.faceSlots) return out;
+    var maps = (st.doc && st.doc.materials && st.doc.materials.slotMaps) || [];
+    for (var i = 0; i < mesh.faceSlots.length; i++) {
+      var s = mesh.faceSlots[i] | 0;
+      if (url ? ((maps[s] || '') === url) : (s === slot)) out.push(i);
+    }
+    return out;
+  }
+  function uvSharedOwners(slot) {
+    var doc = st.doc, S = SeedModel.Scene, out = [];
+    if (!doc || !S || !S.getMesh) return out;
+    var url = uvSlotImageUrl(slot);
+    (doc.nodes || []).forEach(function (n) {
+      if (!n || n.type !== 'mesh' || !n.meshRef) return;
+      var mesh = null;
+      try { mesh = S.getMesh(doc, { meshRef: n.meshRef, type: 'mesh' }); } catch (e) { mesh = null; }
+      if (!mesh || !mesh.faceSlots) return;
+      var hits = uvFacesOnImage(mesh, slot, url);
+      if (!hits.length) return;
+      out.push({
+        id: n.id, name: n.name || n.meshRef, ref: n.meshRef,
+        faces: hits.length, total: mesh.faceSlots.length,
+        active: !!(st.node && st.node.id === n.id)
+      });
+    });
+    return out;
+  }
+  function uvRenderComps() {
+    var host = $('mdUvComps');
+    if (!host) return;
+    var slot = uvCurrentSlot();
+    var rows = uvSharedOwners(slot);
+    var html = '<div class="md-uvc-h">共享这张贴图的组件 <em>' + rows.length + '</em></div>';
+    if (!rows.length) {
+      host.innerHTML = html + '<div class="md-uvk-note">当前槽没有组件占用</div>';
+      return;
+    }
+    html += '<div class="md-uvc-list">';
+    rows.forEach(function (r) {
+      html += '<button type="button" class="md-uvc-row' + (r.active ? ' on' : '') +
+        '" data-uvcomp="' + esc(r.id) + '" title="' + esc(r.name) + '：占用 ' + r.faces + ' / ' + r.total + ' 面">' +
+        '<i></i><span>' + esc(r.name) + '</span><b>' + r.faces + ' 面</b></button>';
+    });
+    html += '</div>';
+    html += '<div class="md-uvc-note">槽 <b>' + esc(uvSlotName(slot)) + '</b> · 点组件切换查看它在这张贴图上占的部位；淡蓝轮廓是其它共用者</div>';
+    host.innerHTML = html;
+  }
+  /* 切到某个组件：走大纲行点击（与手动选中同一条路径，选择集 / 激活对象一起切） */
+  function uvPickComp(id) {
+    if (!id || !st.doc) return false;
+    var row = document.querySelector('[data-md-node="' + id + '"]');
+    if (!row) return false;
+    row.click();
+    st.uv.viewNode = id;
+    st.uv.corners = [];
+    st.uv.cornerSet = Object.create(null);
+    st.uv.selFaces = Object.create(null);
+    st.uv.faceCache = null;
+    st.uv.ghostCache = null;
+    setTimeout(function () {
+      if (!st.uv.open) return;
+      uvMeshReady();
+      uvRenderComps();
+      uvRenderSlots();
+      uvRenderLayerPanel();
+      uvFit();
+      uvRefresh();
+      setStatus('UV 编辑器：已切到「' + ((st.node && st.node.name) || id) + '」');
+    }, 0);
+    return true;
+  }
+  /* 其它共用者：淡蓝只读轮廓。
+   * 这一层不受「显示其它槽的岛」开关管：左栏既然列出「共享这张贴图的组件」，
+   * 画布上就得能看到别人占的那块，否则点组件切过去也只能看到孤零零一个自己。
+   * 开关管的只是「其它槽」的灰显参照。 */
+  function uvDrawGhost(ctx) {
+    var slot = uvCurrentSlot();
+    var owners = uvSharedOwners(slot).filter(function (o) { return !o.active; });
+    if (!owners.length) return;
+    var url = uvSlotImageUrl(slot);
+    var key = slot + '|' + (url ? String(url.length) + url.slice(-24) : '-') + '|' +
+      owners.map(function (o) { return o.id + ':' + o.faces; }).join(',') +
+      '|' + Math.round(st.uv.cu * 1e5) + ',' + Math.round(st.uv.cv * 1e5) + ',' + Math.round(st.uv.scale * 1e3);
+    var cache = st.uv.ghostCache;
+    if (!cache || cache.key !== key) {
+      var S = SeedModel.Scene;
+      var path = typeof global.Path2D === 'function' ? new global.Path2D() : null;
+      if (path) {
+        owners.forEach(function (o) {
+          var mesh = null;
+          try { mesh = S.getMesh(st.doc, { meshRef: o.ref, type: 'mesh' }); } catch (e) { mesh = null; }
+          if (!mesh || !mesh.faceSlots) return;
+          if (global.SeedUV) global.SeedUV.ensure(mesh);
+          var off = mesh.faceOffsets, uv = mesh.uvs;
+          var drawn = 0;
+          /* 共用者占的「同一张图」上的面（复制出来的组件槽号不同、图相同） */
+          var faces = uvFacesOnImage(mesh, slot, url);
+          for (var fi = 0; fi < faces.length && drawn < 4000; fi++) {
+            var f = faces[fi];
+            var s0 = off[f], e0 = off[f + 1];
+            if (e0 - s0 < 3) continue;
+            var first = true;
+            for (var k = s0; k < e0; k++) {
+              var pt = uvProject(uv[k * 2] || 0, uv[k * 2 + 1] || 0);
+              if (first) { path.moveTo(pt[0], pt[1]); first = false; }
+              else path.lineTo(pt[0], pt[1]);
+            }
+            path.closePath();
+            drawn++;
+          }
+        });
+      }
+      cache = st.uv.ghostCache = { key: key, path: path };
+    }
+    if (!cache.path) return;
+    ctx.save();
+    ctx.strokeStyle = 'rgba(96,132,180,.42)';
+    ctx.lineWidth = 1;
+    ctx.stroke(cache.path);
+    ctx.restore();
+  }
+
+  /* ---------- 独立重排：重排 UV + 用旧 UV 从旧贴图重采样 ---------- */
+  /* 目标三角放大 1.5% 再画：相邻三角之间不留发丝缝（重叠区颜色本来就一致） */
+  function uvWarpTri(g, src, S, D) {
+    var cx = (D[0] + D[2] + D[4]) / 3, cy = (D[1] + D[3] + D[5]) / 3;
+    var E = [];
+    for (var i = 0; i < 6; i += 2) E.push(cx + (D[i] - cx) * 1.015, cy + (D[i + 1] - cy) * 1.015);
+    var x1 = S[0], y1 = S[1], x2 = S[2], y2 = S[3], x3 = S[4], y3 = S[5];
+    var den = (x1 - x3) * (y2 - y3) - (x2 - x3) * (y1 - y3);
+    if (!den) return;
+    var a = ((E[0] - E[4]) * (y2 - y3) - (E[2] - E[4]) * (y1 - y3)) / den;
+    var c = ((x1 - x3) * (E[2] - E[4]) - (x2 - x3) * (E[0] - E[4])) / den;
+    var b = ((E[1] - E[5]) * (y2 - y3) - (E[3] - E[5]) * (y1 - y3)) / den;
+    var d = ((x1 - x3) * (E[3] - E[5]) - (x2 - x3) * (E[1] - E[5])) / den;
+    var e = E[0] - a * x1 - c * y1;
+    var f = E[1] - b * x1 - d * y1;
+    g.save();
+    g.beginPath();
+    g.moveTo(E[0], E[1]); g.lineTo(E[2], E[3]); g.lineTo(E[4], E[5]);
+    g.closePath();
+    g.clip();
+    g.setTransform(a, b, c, d, e, f);
+    g.drawImage(src, 0, 0, src.width, src.height, 0, 0, src.width, src.height);
+    g.restore();
+    g.setTransform(1, 0, 0, 1, 0, 0);
+  }
+  /* 新图 = 旧贴图在旧 UV 处的样子，铺到新 UV 的位置上。
+   * 逐面按三角扇做仿射重投影 —— 与绘制同构，保证每个角都覆盖到。 */
+  function uvResampleFromOld(oldUvs, newUvs, src, mesh, slot, size) {
+    var out = document.createElement('canvas');
+    out.width = size; out.height = size;
+    var g = out.getContext('2d');
+    g.fillStyle = '#ffffff';
+    g.fillRect(0, 0, size, size);
+    var SW = src.width || size, SH = src.height || size;
+    var off = mesh.faceOffsets, fs = mesh.faceSlots;
+    for (var f = 0; f < mesh.faceIds.length; f++) {
+      if (fs && (fs[f] | 0) !== slot) continue;
+      var s0 = off[f], e0 = off[f + 1];
+      if (e0 - s0 < 3) continue;
+      for (var k = s0 + 1; k < e0 - 1; k++) {
+        var i0 = s0, i1 = k, i2 = k + 1;
+        var sT = [
+          oldUvs[i0 * 2] * SW, (1 - oldUvs[i0 * 2 + 1]) * SH,
+          oldUvs[i1 * 2] * SW, (1 - oldUvs[i1 * 2 + 1]) * SH,
+          oldUvs[i2 * 2] * SW, (1 - oldUvs[i2 * 2 + 1]) * SH
+        ];
+        var dT = [
+          newUvs[i0 * 2] * size, (1 - newUvs[i0 * 2 + 1]) * size,
+          newUvs[i1 * 2] * size, (1 - newUvs[i1 * 2 + 1]) * size,
+          newUvs[i2 * 2] * size, (1 - newUvs[i2 * 2 + 1]) * size
+        ];
+        uvWarpTri(g, src, sT, dT);
+      }
+    }
+    return out;
+  }
+  /* 取「这一槽现在看起来的样子」当重采样源。三种来源按可靠性排：
+   * ① 图层栈合成图 —— 有笔迹 / 图层时这就是屏幕上那张；
+   * ② 视口材质上真正挂着的图 —— 导入的 atlas 走这条（slotMaps 可能还没解码完）；
+   * ③ 文档里的 slotMaps 地址，异步解码兜底。
+   * 三条都取不到才算「没有贴图」，不能只认 ① —— 只认 ① 会把「导入的 atlas」
+   * 误报成「还没有贴图」，这正是独立重排按不动的原因。 */
+  function uvDetachSource(slot, cb) {
+    var MIX = ctx.mix;
+    var src = null;
+    try { src = (MIX && MIX.composedCanvas) ? MIX.composedCanvas(slot) : null; } catch (e) { src = null; }
+    if (src && (src.width || src.naturalWidth)) { cb(src); return; }
+    try { src = (MIX && MIX.liveSlotImage) ? MIX.liveSlotImage(slot) : null; } catch (e) { src = null; }
+    if (src && (src.width || src.naturalWidth)) { cb(src); return; }
+    var url = ((st.doc && st.doc.materials && st.doc.materials.slotMaps) || [])[slot] || '';
+    if (!url) { cb(null); return; }
+    var img = new global.Image();
+    img.onload = function () {
+      var cv = document.createElement('canvas');
+      cv.width = img.naturalWidth || img.width;
+      cv.height = img.naturalHeight || img.height;
+      cv.getContext('2d').drawImage(img, 0, 0);
+      cb(cv);
+    };
+    img.onerror = function () { cb(null); };
+    img.src = url;
+  }
+  /* 选中的面（UV 角 → 面稳定 ID）；没选就退回「这一槽的全部面」。
+   * 重排的单位是 UV 岛，所以选到岛里任一面就会带出整座岛 —— 这是 DCC 的常规行为。 */
+  function uvDetachFaces(slot) {
+    var mesh = st.mesh, S = global.SeedUV;
+    var all = [];
+    for (var i = 0; i < mesh.faceSlots.length; i++) {
+      if ((mesh.faceSlots[i] | 0) === slot) all.push(mesh.faceIds[i]);
+    }
+    if (!all.length) return { faces: all, whole: true };
+    var corners = st.uv.corners || [];
+    if (!corners.length || !S || !S.faceIdsOfCorners) return { faces: all, whole: true };
+    var picked = S.faceIdsOfCorners(mesh, corners) || [];
+    var want = Object.create(null);
+    for (var k = 0; k < all.length; k++) want[all[k]] = 1;
+    var use = [];
+    for (var j = 0; j < picked.length; j++) if (want[picked[j]]) use.push(picked[j]);
+    return use.length ? { faces: use, whole: false } : { faces: all, whole: true };
+  }
+  /* 独立重排：把这批面的 UV 重新铺满，再用旧 UV 从旧贴图重采样出一张新图，
+   * 最后把新图写成「这个对象独占的一个新槽」的底座，并清掉旧槽复制过来的图层栈 ——
+   * 这样视觉上一模一样，但已经不再引用原贴图（导出 / 存盘都只带新图）。 */
+  function uvDetachRepack() {
+    var slot = uvCurrentSlot();
+    var mesh = st.mesh;
+    var MIX = ctx.mix, S = SeedModel.Scene;
+    if (!mesh || !mesh.faceSlots) { uvToast('没有可重排的网格'); return false; }
+    if (!MIX) { uvToast('贴图模块不可用'); return false; }
+    var plan = uvDetachFaces(slot);
+    if (!plan.faces.length) { uvToast('这个槽没有面可以重排'); return false; }
+    /* 旧 UV 必须在重排前拷一份：重排是原地改写 mesh.uvs */
+    var oldUvs = new Float32Array(mesh.uvs);
+    setStatus('独立重排：正在取当前贴图…');
+    uvDetachSource(slot, function (src) {
+      if (!src || !(src.width || src.naturalWidth)) {
+        uvToast('这一槽取不到可用贴图（白模或贴图未就绪）');
+        return;
+      }
+      var faceIds = plan.faces;
+      var repacked = false;
+      var ok = uvApplyEdit('独立重排并脱离原贴图', function () {
+        repacked = !!(global.SeedUV && global.SeedUV.repack(mesh, { faceIds: faceIds }));
+        return repacked;
+      }, '重排中…');
+      if (!ok || !repacked) { uvToast('重排没有产生变化（岛可能已经铺满）'); return; }
+      /* 重采样：新 UV 位置上补旧 UV 处取来的颜色，等效于「按新布局重烤一遍贴图」 */
+      var size = Math.min(2048, Math.max(512, src.width || 1024));
+      var tex = uvResampleFromOld(oldUvs, mesh.uvs, src, mesh, slot, size);
+      var dataUrl = tex.toDataURL('image/png');
+      /* 脱离：先切出这个对象独占的槽（贴图与配置一起复制），再把自己的图写回去 */
+      var target = slot;
+      try {
+        var ref = (st.node && st.node.meshRef) || 'main';
+        var map = S.isolateMeshSlots ? S.isolateMeshSlots(st.doc, mesh, ref, [slot]) : null;
+        if (map && map[slot] != null) target = map[slot] | 0;
+      } catch (e) {}
+      var finish = function () {
+        /* 新图写进独占槽的底座；旧槽的图层栈不跟过来（否则旧贴图会被再叠一遍，等于没脱离） */
+        if (MIX.clearLayers) { try { MIX.clearLayers(target); } catch (e) {} }
+        if (ctx.setSlotMap) { try { ctx.setSlotMap(target, dataUrl); } catch (e) {} }
+        else if (st.doc && st.doc.materials) {
+          st.doc.materials.slotMaps = st.doc.materials.slotMaps || [];
+          st.doc.materials.slotMaps[target] = dataUrl;
+        }
+        /* 挂到材质上：applySlotTexture 要的是 Texture，不是 data URL ——
+         * 直接把字符串塞进去会让材质 map 变成字符串，three 内部 copy() 抛错。 */
+        if (ctx.applySlotTexture) {
+          try {
+            var tex2 = ctx.sharedTexture ? ctx.sharedTexture(dataUrl) : null;
+            if (tex2) ctx.applySlotTexture(target, tex2);
+          } catch (e) {}
+        }
+        st.uv.slot = target;
+        st.uv.preview = 'all';
+        st.uv.previewHidden = Object.create(null);
+        st.uv.faceCache = null;
+        st.uv.ghostCache = null;
+        uvRenderComps();
+        uvRenderSlots();
+        uvRenderLayerPanel();
+        uvSyncModelMap();
+        uvRefresh();
+        setStatus('独立重排完成：' + faceIds.length + ' 面（' + (plan.whole ? '整槽' : '选中部位') +
+          '）已重排，新贴图 ' + tex.width + '²，落到独占槽「' + uvSlotName(target) + '」，不再引用原贴图');
+      };
+      finish();
+    });
+    return true;
+  }
+  function uvRenderLayerPanel() {
       var host = $('mdUvLayers');
       if (!host) return;
       var MIX = ctx.mix;
@@ -384,6 +707,10 @@
           '<div class="md-uvk-acts wide">',
           '<button type="button" data-uvact="repack">重排 UV（铺满）</button>',
           '</div>',
+          '<div class="md-uvk-acts wide">',
+          '<button type="button" data-uvact="detachRepack" title="重排当前槽的 UV，再用旧 UV 从旧贴图重采样出一张新贴图 —— 这一份从此不依赖旧贴图">' +
+            '独立重排并脱离原贴图</button>',
+          '</div>',
           '<div class="md-uvk-row"><span>排布间距</span><b>2%</b></div>'
         ].join(''), true)
       ].join('');
@@ -430,6 +757,7 @@
         '  <button type="button" class="md-uv-tex" id="mdUvTex" data-uvact="texToggle" title="切换棋盘格底图">无纹理</button>',
         '</div>',
         '<div class="md-uv-body">',
+        '  <aside class="md-uv-comps" id="mdUvComps"></aside>',
         '  <div class="md-uv-cvwrap"><canvas id="mdUvCanvas"></canvas>' +
           '<div class="md-uv-toast" id="mdUvToast"></div><div class="md-uv-hint" id="mdUvHint"></div></div>',
         '  <aside class="md-uv-kit" id="mdUvKit">' + uvKitHtml() + '</aside>',
@@ -479,6 +807,7 @@
       uvBind(box);
       uvRenderSlots();
       uvRenderLayerPanel();
+      uvRenderComps();
       /* 图片底图：菜单 / 工具包只负责触发，真正的解码走这里。
        * input 必须挂在窗口里（不在画面外），否则部分浏览器会拒绝 click()。 */
       var fileInput = $('mdUvFile');
@@ -497,11 +826,12 @@
         if (!st.uv.open) return;
         uvFit();
         uvRefresh();
+        /* 贴图合成（多层 2048² 混合）放到首帧之后：打开先出窗口和 UV 线框，
+         * 别让用户在「点了没反应」里等。 */
+        st.uv.mapOn = true;
+        uvSyncModelMap();
+        uvRenderLayerPanel();
       });
-      uvRefresh();
-      /* 模型有基础色贴图就默认铺成底图（没有的话画面保持原样，按钮仍显示「无纹理」） */
-      st.uv.mapOn = true;
-      uvSyncModelMap();
       setStatus('UV 编辑器已打开：点/边/壳选择，空白拖框选；Alt+左键或中键平移，滚轮缩放');
       return true;
     }
@@ -982,7 +1312,7 @@
       var screenW = Math.max(1, du * st.uv.scale);
       var W = Math.pow(2, Math.ceil(Math.log2(Math.max(512, screenW * dpr))));
       W = Math.min(4096, Math.max(256, W));
-      var H = Math.max(128, Math.min(4096, Math.round(W * dv / du)));
+      var H = Math.max(128, Math.min(2048, Math.round(W * dv / du)));
       var key = mesh.version + '|' + mesh.faceIds.length + '|' + W + 'x' + H +
         '|s' + uvCurrentSlot() + (st.uv.showOther ? '|o1' : '|o0');
       var fc = st.uv.faceCache;
@@ -1089,6 +1419,8 @@
       var heavy = mesh.faceIds.length > 400;
       var liveAll = !heavy || !!(st.uv.drag && st.uv.drag.kind === 'transform');
       if (!liveAll) uvDrawFaceCache(ctx, s, mesh);
+      /* 同一张贴图上其它组件占的区域：淡蓝参照，只读 */
+      uvDrawGhost(ctx);
 
       function faceLive(f2, fill, stroke, lw) {
         c0 = mesh.faceOffsets[f2]; e0 = mesh.faceOffsets[f2 + 1];
@@ -1723,6 +2055,7 @@
         }
         if (t.dataset.uvcmd) { uvCommand(t.dataset.uvcmd); return; }
         if (t.dataset.uvact) { uvCommand(t.dataset.uvact); return; }
+        if (t.dataset.uvcomp) { uvPickComp(t.dataset.uvcomp); return; }
         if (t.dataset.uvsec) {
           var grp = t.parentNode;
           if (grp && grp.classList) grp.classList.toggle('open');
@@ -1968,6 +2301,11 @@
           }
           break;
         }
+        /* 独立重排：重排当前槽（有选择就只重排选中的岛），
+         * 再用旧 UV 从旧贴图重采样出新图，落到这个对象独占的槽上 */
+        case 'detachRepack':
+          uvDetachRepack();
+          break;
         case 'normalize':
           uvApplyEdit('统一尺寸', function (mesh) {
             return S.normalizeIslands(mesh, uvSelectedOrAllFaceIds(), 0.35);
