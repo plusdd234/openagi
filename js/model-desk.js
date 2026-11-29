@@ -2178,6 +2178,177 @@
   }
 
 
+  /* ---------------- 材质页 / UV 布局：用 AI（Tripo）给当前对象展开 UV ----------------
+   *
+   * 与下面那块「Tripo 智能 UV（上传模型）」的区别：那个要用户自己导出一个文件再手选，
+   * 且结果总是新对象；这里直接拿**当前激活对象**上传，回来优先把 UV 写回当前网格。
+   *
+   * 为什么不能闭眼写：Tripo 可能重新网格化，顶点/面序全变，硬写会把 UV 糊成一团。
+   * 所以按「三角形三个顶点的坐标」做键来对位（不是按序号）—— 面序变了也能对上，
+   * 且每个角拿到的是它自己那个角的 UV，接缝不会被拉平。
+   * 只要有一个三角对不上、或返回网格里有重合三角形（坐标键会撞），就整体不写，
+   * 退回「作为新对象导入」，并在状态行说清原因。 */
+  function uvAiState() {
+    if (!st.uvAi) st.uvAi = { busy: false, msg: '' };
+    return st.uvAi;
+  }
+
+  /* 坐标键：量化到 1e-5 米（与网格焊接同一口径），三角形用排序后的三键拼接，
+   * 这样与顶点绕序无关；角自身的 UV 另存，写入时再按坐标找回对应角。 */
+  var UV_AI_Q = 1e5;
+  function uvAiQ(v) { return Math.round((Number(v) || 0) * UV_AI_Q); }
+
+  /* 把 Tripo 返回的几何按坐标对位写进 mesh.uvs（不落地，先算出来）。
+   * 返回 { ok, uvs, tris } 或 { ok:false, why }。 */
+  function uvAiMapUvs(geo, mesh) {
+    var pos = geo && geo.getAttribute ? geo.getAttribute('position') : null;
+    var uvA = geo && geo.getAttribute ? geo.getAttribute('uv') : null;
+    if (!pos || !uvA) return { ok: false, why: '返回的模型里没有 UV' };
+    var idx = geo.getIndex ? geo.getIndex() : null;
+    var triN = idx ? Math.floor(idx.count / 3) : Math.floor(pos.count / 3);
+    if (!triN) return { ok: false, why: '返回的模型没有三角面' };
+    function keyAt(i) { return uvAiQ(pos.getX(i)) + ',' + uvAiQ(pos.getY(i)) + ',' + uvAiQ(pos.getZ(i)); }
+
+    var map = Object.create(null), dup = 0;
+    for (var t = 0; t < triN; t++) {
+      var ids = idx
+        ? [idx.getX(t * 3) | 0, idx.getX(t * 3 + 1) | 0, idx.getX(t * 3 + 2) | 0]
+        : [t * 3, t * 3 + 1, t * 3 + 2];
+      var ks = [keyAt(ids[0]), keyAt(ids[1]), keyAt(ids[2])];
+      var sk = ks.slice().sort();
+      var k = sk[0] + '|' + sk[1] + '|' + sk[2];
+      if (map[k]) { dup++; continue; }     /* 同位重合三角：键撞了，不能用来对位 */
+      map[k] = { ks: ks, uvs: [[uvA.getX(ids[0]), uvA.getY(ids[0])],
+        [uvA.getX(ids[1]), uvA.getY(ids[1])], [uvA.getX(ids[2]), uvA.getY(ids[2])]] };
+    }
+    if (dup) return { ok: false, why: '返回的网格里有 ' + dup + ' 处重合三角形，按坐标对不上' };
+
+    var off = mesh.faceOffsets, fi = mesh.faceIndices, P = mesh.positions;
+    var nF = Math.max(0, (off.length - 1) | 0);
+    var out = new Float32Array(mesh.uvs ? mesh.uvs.length : 0);
+    var hit = 0, miss = 0;
+    function vKey(vi) { return uvAiQ(P[vi * 3]) + ',' + uvAiQ(P[vi * 3 + 1]) + ',' + uvAiQ(P[vi * 3 + 2]); }
+    for (var f = 0; f < nF; f++) {
+      var a0 = off[f] | 0, b0 = off[f + 1] | 0;
+      /* 面可能是四边形，扇形三角化（0,i,i+1）—— Tripo 那边是三角，必须同口径 */
+      for (var c = a0 + 1; c + 1 < b0; c++) {
+        var tri = [a0, c, c + 1];
+        var tks = [vKey(fi[tri[0]]), vKey(fi[tri[1]]), vKey(fi[tri[2]])];
+        var sks = tks.slice().sort();
+        var rec = map[sks[0] + '|' + sks[1] + '|' + sks[2]];
+        if (!rec) { miss++; continue; }
+        for (var j = 0; j < 3; j++) {
+          var at = rec.ks.indexOf(tks[j]);
+          if (at < 0) { miss++; continue; }
+          out[tri[j] * 2] = rec.uvs[at][0];
+          out[tri[j] * 2 + 1] = rec.uvs[at][1];
+        }
+        hit++;
+      }
+    }
+    if (!hit) return { ok: false, why: '三角一个都没对上（拓扑差异太大）' };
+    if (miss) return { ok: false, why: miss + ' 个三角对不上（拓扑差异太大）' };
+    return { ok: true, uvs: out, tris: hit };
+  }
+
+  /* 从 GLB 字节里抠出第一个网格的几何（Tripo 返回的是标准 GLB） */
+  function uvAiGeometryFromGlb(buf) {
+    return new Promise(function (resolve, reject) {
+      if (!THREE || !THREE.GLTFLoader) { reject(new Error('GLTFLoader 未加载')); return; }
+      var loader = new THREE.GLTFLoader();
+      loader.parse(buf, '', function (gltf) {
+        var found = null;
+        try {
+          gltf.scene.traverse(function (o) {
+            if (!found && o.isMesh && o.geometry && o.geometry.getAttribute('position')) found = o.geometry;
+          });
+        } catch (e) {}
+        if (found) resolve(found); else reject(new Error('返回的文件里没有网格'));
+      }, function (err) { reject(new Error('解析返回的 GLB 失败：' + String((err && err.message) || err))); });
+    });
+  }
+
+  function uvAiSetMsg(text) {
+    var s = uvAiState();
+    s.msg = text || '';
+    var el = $('mdUvAiMsg');
+    if (el) el.textContent = s.msg;
+    var btn = $('mdUvAiBtn');
+    if (btn) {
+      btn.disabled = !!s.busy;
+      var sp = btn.querySelector('span');
+      if (sp) sp.textContent = s.busy ? 'Tripo 展开 UV 中…（约 1–3 分钟）' : '用 AI 生成 UV（Tripo）';
+      btn.classList.toggle('busy', !!s.busy);
+    }
+  }
+
+  async function uvAiUnwrap() {
+    var s = uvAiState();
+    if (s.busy) return false;
+    if (!st.doc || !st.node || !st.mesh) { setStatus('先在视口或大纲里选中一个对象', true); return false; }
+    if (typeof global.wfTripoWebUv !== 'function') {
+      setStatus('Tripo 助手未加载：请在桌面端点「打开登录页」并进入工作台', true);
+      return false;
+    }
+    var mesh = st.mesh, node = st.node;
+    var baseName = String(node.name || 'model');
+    s.busy = true;
+    uvAiSetMsg('正在导出当前对象…');
+    setStatus('AI 生成 UV：导出「' + baseName + '」…');
+    try {
+      /* 只导这一个对象：把整个场景传上去既慢又会被 Tripo 当成多部件拒绝 */
+      var pack = await exportSelectedBytesImpl([node.id]);
+      if (!pack || !pack.dataURL) throw new Error('导出当前对象失败');
+      uvAiSetMsg('正在上传到 Tripo…');
+      setStatus('AI 生成 UV：上传到 Tripo（单部件，三角面 ≤ 8 万）…');
+      var r = await global.wfTripoWebUv(pack.dataURL, { name: baseName + '.glb', timeoutSec: 900 });
+      if (!r || !r.url) throw new Error('Tripo 返回里没有文件地址');
+      uvAiSetMsg('正在取回并解析…');
+      setStatus('AI 生成 UV：取回结果…');
+      var resp = await fetch(r.url);
+      if (!resp.ok) throw new Error('下载结果失败 HTTP ' + resp.status);
+      var buf = await resp.arrayBuffer();
+      var geo = await uvAiGeometryFromGlb(buf);
+
+      var res = uvAiMapUvs(geo, mesh);
+      if (res.ok) {
+        /* 写回当前网格：一次可撤销的编辑。UV 只影响贴图映射，不动顶点与拓扑。 */
+        var okEdit = docEdit('AI 展开 UV（Tripo）', function () {
+          mesh.uvs = res.uvs;
+          SeedModel.Mesh.bump(mesh);
+          SeedModel.Scene.revision(st.doc, 'mesh');
+          return true;
+        });
+        if (!okEdit) throw new Error('写入 UV 失败');
+        if (st.uv) { st.uv.faceCache = null; st.uv.ghostCache = null; }
+        paintParams();
+        requestRender(0);
+        uvAiSetMsg('已写回当前对象（' + res.tris + ' 个三角）');
+        setStatus('AI 生成 UV 完成：「' + baseName + '」已换成 Tripo 展开的 UV（Ctrl+Z 可撤销）');
+        return true;
+      }
+
+      /* 拓扑不同 → 不硬写，改成「作为新对象导入」，把原因写清楚 */
+      uvAiSetMsg(res.why + '，改为作为新对象导入');
+      setStatus('AI 生成 UV：' + res.why + '，改为导入为新对象…');
+      var file = null;
+      try { file = new File([buf], baseName + '_AI_UV.glb', { type: 'model/gltf-binary' }); } catch (e) { file = null; }
+      if (!file || typeof importPlainModel !== 'function') throw new Error(res.why);
+      await importPlainModel(file, baseName + '_AI_UV');
+      uvAiSetMsg('已作为新对象导入：' + baseName + '_AI_UV');
+      setStatus('AI 生成 UV：' + res.why + '，已作为新对象「' + baseName + '_AI_UV」导入');
+      return true;
+    } catch (e) {
+      var m = String((e && e.message) || e);
+      uvAiSetMsg('失败：' + m);
+      setStatus('AI 生成 UV 失败：' + m, true);
+      return false;
+    } finally {
+      s.busy = false;
+      uvAiSetMsg(s.msg);
+    }
+  }
+
   /* ---------------- 材质页：UV 布局总览 ----------------
    * 参考常规 DCC 的「智能 UV」面板：一张深底白线的 UV 全貌 + 利用率读数 + 导出按钮。
    * 只读：不改 UV、不进历史、不参与拾取。画法跟 UV 编辑器同口径（面 → UV 多边形），
@@ -2200,6 +2371,16 @@
         '</div>' +
         '<div class="md-uvmap-cv"><canvas id="mdUvMapCanvas"></canvas>' +
           '<div class="md-uvmap-empty" id="mdUvMapEmpty" hidden>这个对象还没有 UV</div>' +
+        '</div>' +
+        /* 直接用当前对象去 Tripo 展开：不用先导出文件、不用离开面板。
+         * 拓扑对得上就写回当前网格，对不上才作为新对象导入。 */
+        '<div class="md-uvmap-ai">' +
+          '<button type="button" class="md-uvmap-aibtn" id="mdUvAiBtn" data-md-act="uv-ai-unwrap" title="把当前对象上传到 Tripo 自动展开 UV；会消耗积分或试用次数">' +
+            '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+            '<path d="M8 1.6 2.6 4.6v6.8L8 14.4l5.4-3V4.6z"/><path d="M8 8.2 2.6 4.6M8 8.2l5.4-3.6M8 8.2v6.2"/></svg>' +
+            '<span>用 AI 生成 UV（Tripo）</span>' +
+          '</button>' +
+          '<em id="mdUvAiMsg"></em>' +
         '</div>' +
       '</div>' +
       '<div class="md-note">岛的形状与留白一眼可见；利用率 = 被 UV 覆盖的贴图面积占比（重叠只算一次）。</div>' +
@@ -12015,6 +12196,7 @@
       case 'slot-del': slotDelete(Number(t.dataset.mdSlot) || 0); break;
       case 'slot-assign': slotAssignFaces(Number(t.dataset.mdSlot) || 0); break;
       case 'uvmap-save': uvMapSave(); break;
+      case 'uv-ai-unwrap': uvAiUnwrap(); break;
       case 'ai-tex-gen': doGenMaterial(); break;
       case 'ai-tex-clear': aiTexClear(); break;
       case 'tripo-uv-pick': pickTripoUvFile(); break;

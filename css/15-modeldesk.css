@@ -5998,3 +5998,23 @@ label.md-pb-tbtn:focus-visible { outline: 1px solid #b9d6f2; outline-offset: 1px
   font-size: 10px; color: #6f7680; line-height: 1.5; text-align: center;
   padding: 0 10px;
 }
+
+/* AI 生成 UV：卡片底部一颗按钮，深底上压一条浅色边 —— 与「导出」那颗圆形按钮同一族，
+   但它是「动作」不是「工具」，所以给整条宽度、带文字说明。 */
+.md-app .md-uvmap-ai { display: grid; gap: 4px; }
+.md-app .md-uvmap-aibtn {
+  display: flex; align-items: center; justify-content: center; gap: 6px;
+  height: 24px; padding: 0 8px;
+  border: 1px solid #4a4a54; border-radius: 4px;
+  background: linear-gradient(180deg, #34343b, #2c2c32);
+  color: #dfe3e8; font: inherit; font-size: 10.5px; cursor: pointer;
+  transition: background .13s, border-color .13s, color .13s;
+}
+.md-app .md-uvmap-aibtn:hover:not(:disabled) { background: #3d3d46; border-color: #5c5c67; color: #fff; }
+.md-app .md-uvmap-aibtn:disabled { opacity: .6; cursor: default; }
+.md-app .md-uvmap-aibtn.busy { cursor: progress; }
+.md-app .md-uvmap-aibtn > svg { width: 12px; height: 12px; flex: 0 0 auto; }
+.md-app .md-uvmap-ai > em {
+  font-style: normal; font-size: 9pt; font-size: 9.5px; line-height: 1.5; color: #8f959e;
+  min-height: 0;
+}

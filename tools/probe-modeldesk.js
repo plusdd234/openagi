@@ -29,7 +29,7 @@ const info = (name, extra) => console.log(' ·· ' + name + (extra ? ' · ' + ex
 const GROUPS = {
   all: null,
   bone: ['1', '12.5', '12.6', '12.6b'],
-  uv: ['1', '11.5#2', '11.6#2', '11.9#2', '11.9c', '11.23b'],
+  uv: ['1', '11.5#2', '11.6#2', '11.9#2', '11.9c', '11.23b', '11.23c'],
   view: ['1', '2', '2.5', '2.6', '4', '4b', '5', '6', '7', '7.2', '7.2b', '7.2c', '7.3', '7.3b', '7.4', '7.5'],
   /* 内容浏览器：库列表 / 置于 / 打开 + 关卡改名（11.9d 依赖 11.9 造的那份资产 mock） */
   dock: ['1', '11.9', '11.9d', '11.9e', '11.9f'],
@@ -9503,6 +9503,131 @@ Connections:  {
     /UV布局/.test(uvMapCard.saved.name || ''),
     '点导出按钮交出的是这张图的 PNG（文件名带 _UV布局）',
     JSON.stringify(uvMapCard.saved || {}));  }
+
+  /* 11.23c 材质页 · UV 布局：用 AI（Tripo）给当前对象展开 UV
+   * 走真实按钮，把 Tripo 那一跳换成桩：桩返回一份「UV 全压到左下角」的 GLB，
+   * 于是「写回后利用率骤降」就能证明用的是返回的 UV，而不是原地没动。 */
+  const uvAi = await page.evaluate(async () => {
+    const sleep = ms => new Promise(r => setTimeout(r, ms));
+    const API = window.modelDesk;
+    const THREE = window.THREE;
+    const out = {};
+    if (!API.getState().showProps) document.getElementById('mdPropsToggle').click();
+    await sleep(300);
+    const mb = document.querySelector('.md-pdock-b[data-md-page="material"]');
+    if (mb) mb.click();
+    await sleep(560);
+
+    const btn = document.getElementById('mdUvAiBtn');
+    const msg = document.getElementById('mdUvAiMsg');
+    out.hasBtn = !!btn && !!msg;
+    out.btnText = btn ? btn.textContent.trim() : '';
+    out.msgHiddenWhenIdle = msg ? msg.textContent === '' : false;
+
+    const mesh = API.__debug().mesh;
+    const uvBefore = Array.from(mesh.uvs.slice(0, 6));
+    const vertsBefore = mesh.positions.length / 3;
+    const utilBefore = document.getElementById('mdUvMapPct').textContent.trim();
+
+    /* 用当前网格自己的三角形造「Tripo 返回值」：拓扑完全一致、UV 全部压到 0.02 */
+    const off = mesh.faceOffsets, fi = mesh.faceIndices, P = mesh.positions;
+    const pos = [], uv = [];
+    for (let f = 0; f < off.length - 1; f++) {
+      const a0 = off[f] | 0, b0 = off[f + 1] | 0;
+      for (let c = a0 + 1; c + 1 < b0; c++) {
+        for (const ci of [a0, c, c + 1]) {
+          const vi = fi[ci];
+          pos.push(P[vi * 3], P[vi * 3 + 1], P[vi * 3 + 2]);
+          uv.push(0.02, 0.02);
+        }
+      }
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+    const root = new THREE.Group();
+    root.add(new THREE.Mesh(geo, new THREE.MeshStandardMaterial()));
+    const glb = await new Promise((res, rej) => new THREE.GLTFExporter().parse(root, res, rej, { binary: true }));
+    const url = await new Promise(res => {
+      const fr = new FileReader();
+      fr.onload = () => res(fr.result);
+      fr.readAsDataURL(new Blob([glb], { type: 'model/gltf-binary' }));
+    });
+
+    const savedFn = window.wfTripoWebUv;
+    const undo0 = API.getState().undo;
+    window.__uvAi = [];
+    window.wfTripoWebUv = async (dataUrl, opts) => {
+      window.__uvAi.push({
+        len: String(dataUrl).length,
+        name: (opts && opts.name) || '',
+        total: API.getDocument().nodes.filter(n => n.type === 'mesh').length
+      });
+      return { url: url, file: 'x.glb', size: glb.byteLength };
+    };
+
+    btn.click();
+    for (let i = 0; i < 50; i++) {
+      await sleep(180);
+      if (window.__uvAi.length && !document.getElementById('mdUvAiBtn').disabled) break;
+    }
+    await sleep(650);
+
+    const uvA = API.__debug().mesh.uvs;
+    out.calls = window.__uvAi.slice();
+    out.uvChanged = Array.from(uvA.slice(0, 6)).some((v, i) => Math.abs(v - uvBefore[i]) > 1e-6);
+    out.uvAllSmall = Array.from(uvA).every(v => v <= 0.021);
+    out.vertsKept = API.__debug().mesh.positions.length / 3 === vertsBefore;
+    out.utilBefore = utilBefore;
+    out.utilAfter = document.getElementById('mdUvMapPct').textContent.trim();
+    out.msg = document.getElementById('mdUvAiMsg').textContent.trim();
+    out.status = (document.getElementById('mdStatus') || {}).textContent || '';
+    out.undoDelta = API.getState().undo - undo0;
+    out.btnBack = btn.textContent.trim();
+
+    /* 撤销一步：UV 应回到原样（证明写回走的是历史，不是直接改数据） */
+    API.__debug() && null;
+    const undoOk = await (async () => {
+      try {
+        const el = document.querySelector('[data-md-act="undo"]');
+        if (el) el.click();
+        else {
+          document.querySelector('[data-md-menu="编辑"]').click();
+          await sleep(120);
+          const dp = [...document.querySelectorAll('.md-drop')].filter(x => !x.hidden && !x.classList.contains('md-pop'))[0];
+          const it = dp && [...dp.querySelectorAll('.md-mi')].find(x => x.dataset.mdcmd === 'undo');
+          if (it) it.click();
+        }
+        await sleep(420);
+        return !Array.from(API.__debug().mesh.uvs.slice(0, 6)).every(v => v <= 0.021);
+      } catch (e) { return 'ERR:' + String(e && e.message); }
+    })();
+    out.undoOk = undoOk;
+    window.wfTripoWebUv = savedFn;
+    return out;
+  });
+  check(uvAi.hasBtn && /AI 生成 UV/.test(uvAi.btnText) && uvAi.msgHiddenWhenIdle,
+    '材质页 UV 布局卡片里有「用 AI 生成 UV（Tripo）」按钮，空闲时不显示提示行',
+    JSON.stringify({ btn: uvAi.btnText, idle: uvAi.msgHiddenWhenIdle }));
+  check(uvAi.calls.length === 1 && uvAi.calls[0].len > 1000 &&
+    /\.glb$/.test(uvAi.calls[0].name) && uvAi.calls[0].total >= 1,
+    '点按钮只上传当前对象（导出的是单个 GLB，不是整个场景）',
+    JSON.stringify(uvAi.calls));
+  /* 桩把 UV 全压到 0.02 附近，所以写回后利用率必然接近 0。
+   * 不比「降了多少个百分点」—— 全量跑到哪里、当前是哪个对象都不固定，
+   * 拿绝对差值当门槛会误判（实测 33.7% → 0.0% 就被 -50 的阈值卡住）。 */
+  check(uvAi.uvChanged && uvAi.uvAllSmall && uvAi.vertsKept &&
+    parseFloat(uvAi.utilAfter) < 1 &&
+    parseFloat(uvAi.utilBefore) > parseFloat(uvAi.utilAfter),
+    '拓扑一致时把 Tripo 返回的 UV 写回当前网格：顶点不变、利用率随之重算',
+    JSON.stringify({
+      changed: uvAi.uvChanged, allSmall: uvAi.uvAllSmall, vertsKept: uvAi.vertsKept,
+      util: uvAi.utilBefore + ' -> ' + uvAi.utilAfter
+    }));
+  check(uvAi.undoDelta === 1 && uvAi.undoOk === true &&
+    /已写回当前对象/.test(uvAi.msg) && /Ctrl\+Z 可撤销/.test(uvAi.status),
+    '写回记一条历史（Ctrl+Z 能退回原来的 UV）',
+    JSON.stringify({ undoDelta: uvAi.undoDelta, undoOk: uvAi.undoOk, msg: uvAi.msg }));
 
   check(errors.length === 0, '打开与操作期间无 pageerror', errors.slice(0, 3).join(' | '));
 
