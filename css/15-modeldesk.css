@@ -1690,6 +1690,31 @@ button.md-vpi:disabled { opacity: .35; cursor: default; }
   font-size: 9.5px; line-height: 1.55; color: #8a9098;
 }
 .md-uvc-note b { color: #2a2f36; font-weight: 600; }
+/* 勾选 + 批量：一行 = 勾选框 + 组件行；批量按钮固定在列表下方。
+   勾选框只负责「选中参与批量」，点名字仍是「切过去看」，两种操作不互相抢。 */
+.md-uvc-line { display: flex; align-items: center; gap: 3px; }
+.md-uvc-line > .md-uvc-row { flex: 1 1 auto; min-width: 0; }
+.md-uvc-chk {
+  flex: 0 0 auto; width: 16px; height: 16px; padding: 0;
+  border: 1px solid #d9dde3; border-radius: 3px; background: #fff;
+  color: #fff; font: inherit; font-size: 10px; line-height: 14px;
+  text-align: center; cursor: pointer;
+}
+.md-uvc-chk:hover { border-color: #b9c0c8; }
+.md-uvc-chk.on { background: #3d8ee0; border-color: #3d8ee0; }
+.md-uvc-acts {
+  flex: 0 0 auto; display: flex; gap: 4px; padding: 6px;
+  border-top: 1px solid #e3e6ea; background: #f9fafb;
+}
+.md-uvc-acts > button {
+  flex: 1 1 auto; height: 22px; padding: 0 6px;
+  border: 1px solid #d9dde3; border-radius: 3px; background: #fff;
+  color: #4a5058; font: inherit; font-size: 9.5px; cursor: pointer;
+  white-space: nowrap;
+}
+.md-uvc-acts > button:hover:not(:disabled) { background: #fbfbfc; border-color: #b9c0c8; }
+.md-uvc-acts > button:disabled { opacity: .38; cursor: default; }
+.md-uvc-go { font-weight: 600; color: #8a5a00; }
 
 .md-uv-kit {
   flex: 0 0 224px; width: 224px; overflow-y: auto; overflow-x: hidden;

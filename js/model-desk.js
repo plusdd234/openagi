@@ -169,6 +169,9 @@
        * （'all' 或 'layer:i' / 'op:i'），previewHidden 是图层面板「眼睛」的仅预览显隐。 */
       slot: -1, showOther: true, layerPanel: true, preview: 'all',
       previewHidden: Object.create(null),
+      /* 左栏勾选：参与「批量独立重排」的组件 id。只存 id，
+       * 每次渲染按「还在这张图上」过滤一次 —— 换对象 / 换槽后旧勾选自动失效。 */
+      batchSel: Object.create(null),
       syncedFaces: '', hover: null, drag: null, marquee: null, menu: null, drawRaf: 0, frameSkip: 0, lastMs: 0,
       faceCache: null
     }

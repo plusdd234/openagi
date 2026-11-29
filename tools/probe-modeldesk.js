@@ -8864,6 +8864,118 @@ Connections:  {
     /不再引用原贴图/.test(uvShare.detach.toast),
     '独立重排：重排 UV 后按旧 UV 重采样出新贴图并落到独占槽，旧图层栈清空（不再引用原贴图）',
     JSON.stringify(uvShare.detach));  }
+  /* 11.9c 批量独立重排：左栏勾选多个共用组件，一次把每个都切出自己的贴图。
+   * 这一段先把两个对象重新指到同一张新图（共享关系是前提），再走真实点击。 */
+  const uvBatch = await page.evaluate(async () => {
+    const API = window.modelDesk;
+    const S = window.SeedModel.Scene;
+    const sleep = ms => new Promise(r => setTimeout(r, ms));
+    const out = {};
+    const doc = API.getDocument();
+    const meshes = doc.nodes.filter(n => n.type === 'mesh');
+    if (meshes.length < 2) return { err: '需要两个网格对象' };
+
+    const mA = S.getMesh(doc, { meshRef: meshes[0].meshRef, type: 'mesh' });
+    const mB = S.getMesh(doc, { meshRef: meshes[1].meshRef, type: 'mesh' });
+    if (!mA || !mB) return { err: '拿不到网格' };
+    const slotA0 = mA.faceSlots[0] | 0, slotB0 = mB.faceSlots[0] | 0;
+
+    /* 一张新的共享图：两个对象的各自槽都指到它 */
+    const cv = document.createElement('canvas');
+    cv.width = cv.height = 32;
+    const g2 = cv.getContext('2d');
+    g2.fillStyle = '#22aa55'; g2.fillRect(0, 0, 32, 32);
+    const shared = cv.toDataURL('image/png');
+    doc.materials.slotMaps = doc.materials.slotMaps || [];
+    doc.materials.slotMaps[slotA0] = shared;
+    doc.materials.slotMaps[slotB0] = shared;
+
+    /* 切到第一个对象，让左栏以它为准列共用者 */
+    const row0 = document.querySelector('#mdOutlineList [data-md-node="' + meshes[0].id + '"]') ||
+      document.querySelector('[data-md-node="' + meshes[0].id + '"]');
+    if (row0) row0.click();
+    await sleep(320);
+    API.uvCommand('refresh');
+    /* 重画是异步的：等两拍再读左栏，否则读到的是上一帧的列表 */
+    await sleep(700);
+
+
+    const host = document.getElementById('mdUvComps');
+    if (!host) return { err: '左栏不存在' };
+    out.rows = [...host.querySelectorAll('.md-uvc-row')].map(r => r.dataset.uvcomp);
+    out.chkCount = host.querySelectorAll('.md-uvc-chk').length;
+    out.chkPerRow = out.rows.length === out.chkCount;
+    out.acts = [...host.querySelectorAll('.md-uvc-acts [data-uvact]')].map(b => b.dataset.uvact);
+
+    /* 勾选前：批量按钮应当是禁用的 */
+    const go = host.querySelector('[data-uvact="batchDetach"]');
+    out.goDisabledBefore = !!go.disabled;
+
+    /* 全选 → 按钮变成「批量重排（N）」且可用 */
+    host.querySelector('[data-uvact="batchAll"]').click();
+    await sleep(220);
+    const go2 = host.querySelector('[data-uvact="batchDetach"]');
+    out.goLabel = go2.textContent.trim();
+    out.goDisabledAfter = !!go2.disabled;
+    out.checkedCount = host.querySelectorAll('.md-uvc-chk.on').length;
+    /* 全选后再读一次：勾选动作本身会重画左栏，这一拍拿到的才是最终形态 */
+    out.rows = [...host.querySelectorAll('.md-uvc-row')].map(r => r.dataset.uvcomp);
+    out.chkCount = host.querySelectorAll('.md-uvc-chk').length;
+    out.chkPerRow = out.rows.length === out.chkCount;
+    out.acts = [...host.querySelectorAll('.md-uvc-acts [data-uvact]')].map(b => b.dataset.uvact);
+
+    /* 记录批量前的 UV 指纹，用来验证「每个都重排了」 */
+    const uvSig = (m) => {
+      let h = 0;
+      /* 覆盖整份 uvs：只采样前几十个值，遇上「只重排了局部」会误判成没变 */
+      for (let i = 0; i < m.uvs.length; i++) h = (h * 31 + Math.round(m.uvs[i] * 1e5)) % 1000000007;
+      return h;
+    };
+    const sigA0 = uvSig(mA), sigB0 = uvSig(mB);
+
+    go2.click();
+    /* 两个组件串行处理，每个 280ms 换对象 + 重采样，给足时间 */
+    await sleep(4200);
+
+    /* 结果：各自第一个槽的图都不再是那张共享图，且都是 PNG */
+    const readSlot = (m) => {
+      const s = m.faceSlots[0] | 0;
+      const url = (doc.materials.slotMaps || [])[s] || '';
+      return { s: s, newPng: url.indexOf('data:image/png') === 0, same: url === shared, len: url.length };
+    };
+    out.afterA = readSlot(mA);
+    out.afterB = readSlot(mB);
+    out.signChangedA = uvSig(mA) !== sigA0;
+    out.signChangedB = uvSig(mB) !== sigB0;
+    /* 状态行要报「N / M 个组件已脱离」 */
+    const stEl = document.getElementById('mdStatus') || document.querySelector('.md-status');
+    out.status = stEl ? stEl.textContent.trim() : '';
+    out.rowsAfter = [...document.querySelectorAll('.md-uvc-row')].map(r => r.dataset.uvcomp);
+    return out;
+  });
+  check(!uvBatch.err && uvBatch.chkPerRow && uvBatch.chkCount === uvBatch.rows.length &&
+    uvBatch.rows.length >= 2 &&
+    uvBatch.acts.indexOf('batchAll') >= 0 && uvBatch.acts.indexOf('batchNone') >= 0 &&
+    uvBatch.acts.indexOf('batchDetach') >= 0,
+    '左栏每行带勾选框，并有全选 / 清空 / 批量重排三个入口',
+    JSON.stringify({ rows: uvBatch.rows, chk: uvBatch.chkCount, acts: uvBatch.acts }));
+  check(uvBatch.goDisabledBefore === true && uvBatch.goDisabledAfter === false &&
+    uvBatch.checkedCount >= 2 && /批量重排（\d+）/.test(uvBatch.goLabel),
+    '没勾选时批量按钮禁用；全选后可用并显示选中数量',
+    JSON.stringify({
+      before: uvBatch.goDisabledBefore, after: uvBatch.goDisabledAfter,
+      checked: uvBatch.checkedCount, label: uvBatch.goLabel
+    }));
+  check(!uvBatch.err && uvBatch.afterA && !uvBatch.afterA.same && uvBatch.afterA.newPng &&
+    uvBatch.afterB && !uvBatch.afterB.same && uvBatch.afterB.newPng &&
+    uvBatch.afterA.len > 1000 && uvBatch.afterB.len > 1000,
+    '批量重排：勾选的每个组件都各自换上新贴图，不再引用原共享图',
+    JSON.stringify({
+      a: uvBatch.afterA, b: uvBatch.afterB,
+      uvA: uvBatch.signChangedA, uvB: uvBatch.signChangedB
+    }));
+  check(/批量独立重排/.test(uvBatch.status) && /\d+\s*\/\s*\d+/.test(uvBatch.status),
+    '批量结束后状态行报告「N / M 个组件已脱离原贴图」', JSON.stringify({ status: uvBatch.status }));
   check(errors.length === 0, '打开与操作期间无 pageerror', errors.slice(0, 3).join(' | '));
 
   await browser.close();

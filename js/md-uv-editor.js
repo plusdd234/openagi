@@ -266,6 +266,11 @@
     if (!host) return;
     var slot = uvCurrentSlot();
     var rows = uvSharedOwners(slot);
+    /* 勾选态按「还在这张图上」过滤一次：换对象 / 换槽后旧勾选自动失效，
+     * 免得批量重排去打一个已经不在这张图上的组件。 */
+    var alive = Object.create(null), picked = 0;
+    rows.forEach(function (r) { if (st.uv.batchSel[r.id]) { alive[r.id] = 1; picked++; } });
+    st.uv.batchSel = alive;
     var html = '<div class="md-uvc-h">共享这张贴图的组件 <em>' + rows.length + '</em></div>';
     if (!rows.length) {
       host.innerHTML = html + '<div class="md-uvk-note">当前槽没有组件占用</div>';
@@ -273,12 +278,25 @@
     }
     html += '<div class="md-uvc-list">';
     rows.forEach(function (r) {
-      html += '<button type="button" class="md-uvc-row' + (r.active ? ' on' : '') +
-        '" data-uvcomp="' + esc(r.id) + '" title="' + esc(r.name) + '：占用 ' + r.faces + ' / ' + r.total + ' 面">' +
-        '<i></i><span>' + esc(r.name) + '</span><b>' + r.faces + ' 面</b></button>';
+      var on = !!alive[r.id];
+      html += '<div class="md-uvc-line">' +
+        '<button type="button" class="md-uvc-chk' + (on ? ' on' : '') + '" data-uvbatch="' + esc(r.id) +
+          '" title="勾选后加入批量独立重排" aria-pressed="' + (on ? 'true' : 'false') + '">' +
+          (on ? '✓' : '') + '</button>' +
+        '<button type="button" class="md-uvc-row' + (r.active ? ' on' : '') +
+          '" data-uvcomp="' + esc(r.id) + '" title="' + esc(r.name) + '：占用 ' + r.faces + ' / ' + r.total + ' 面">' +
+          '<i></i><span>' + esc(r.name) + '</span><b>' + r.faces + ' 面</b></button>' +
+        '</div>';
     });
     html += '</div>';
-    html += '<div class="md-uvc-note">槽 <b>' + esc(uvSlotName(slot)) + '</b> · 点组件切换查看它在这张贴图上占的部位；淡蓝轮廓是其它共用者</div>';
+    html += '<div class="md-uvc-acts">' +
+      '<button type="button" data-uvact="batchAll">全选</button>' +
+      '<button type="button" data-uvact="batchNone">清空</button>' +
+      '<button type="button" class="md-uvc-go" data-uvact="batchDetach"' + (picked ? '' : ' disabled') + '>' +
+        '批量重排' + (picked ? '（' + picked + '）' : '') + '</button>' +
+      '</div>';
+    html += '<div class="md-uvc-note">槽 <b>' + esc(uvSlotName(slot)) + '</b> · 点名字切过去看它占的部位；' +
+      '勾选几个就批量重排几个，每个各自脱离原贴图</div>';
     host.innerHTML = html;
   }
   /* 切到某个组件：走大纲行点击（与手动选中同一条路径，选择集 / 激活对象一起切） */
@@ -459,20 +477,23 @@
   /* 独立重排：把这批面的 UV 重新铺满，再用旧 UV 从旧贴图重采样出一张新图，
    * 最后把新图写成「这个对象独占的一个新槽」的底座，并清掉旧槽复制过来的图层栈 ——
    * 这样视觉上一模一样，但已经不再引用原贴图（导出 / 存盘都只带新图）。 */
-  function uvDetachRepack() {
-    var slot = uvCurrentSlot();
+  /* 单个组件：重排 + 重采样 + 落到独占槽。cb(ok, why) 必须在**每个出口**都调 ——
+   * 批量重排靠它串行推进，漏一个出口整批就卡在那儿不动了。 */
+  function uvDetachRepackOne(slot, cb) {
+    var done = function (ok, why) { if (cb) cb(!!ok, why || ''); };
     var mesh = st.mesh;
     var MIX = ctx.mix, S = SeedModel.Scene;
-    if (!mesh || !mesh.faceSlots) { uvToast('没有可重排的网格'); return false; }
-    if (!MIX) { uvToast('贴图模块不可用'); return false; }
+    if (!mesh || !mesh.faceSlots) { uvToast('没有可重排的网格'); done(false, '没有网格'); return false; }
+    if (!MIX) { uvToast('贴图模块不可用'); done(false, '贴图模块不可用'); return false; }
     var plan = uvDetachFaces(slot);
-    if (!plan.faces.length) { uvToast('这个槽没有面可以重排'); return false; }
+    if (!plan.faces.length) { uvToast('这个槽没有面可以重排'); done(false, '这个槽没有面'); return false; }
     /* 旧 UV 必须在重排前拷一份：重排是原地改写 mesh.uvs */
     var oldUvs = new Float32Array(mesh.uvs);
     setStatus('独立重排：正在取当前贴图…');
     uvDetachSource(slot, function (src) {
       if (!src || !(src.width || src.naturalWidth)) {
         uvToast('这一槽取不到可用贴图（白模或贴图未就绪）');
+        done(false, '取不到可用贴图');
         return;
       }
       var faceIds = plan.faces;
@@ -481,7 +502,11 @@
         repacked = !!(global.SeedUV && global.SeedUV.repack(mesh, { faceIds: faceIds }));
         return repacked;
       }, '重排中…');
-      if (!ok || !repacked) { uvToast('重排没有产生变化（岛可能已经铺满）'); return; }
+      if (!ok || !repacked) {
+        uvToast('重排没有产生变化（岛可能已经铺满）');
+        done(false, '重排没有产生变化');
+        return;
+      }
       /* 重采样：新 UV 位置上补旧 UV 处取来的颜色，等效于「按新布局重烤一遍贴图」 */
       var size = Math.min(2048, Math.max(512, src.width || 1024));
       var tex = uvResampleFromOld(oldUvs, mesh.uvs, src, mesh, slot, size);
@@ -523,7 +548,73 @@
           '）已重排，新贴图 ' + tex.width + '²，落到独占槽「' + uvSlotName(target) + '」，不再引用原贴图');
       };
       finish();
+      done(true);
     });
+    return true;
+  }
+  /* 工具栏那颗按钮：只处理当前激活对象 */
+  function uvDetachRepack() { return uvDetachRepackOne(uvCurrentSlot(), null); }
+
+  /* 在某个网格上找「映射到这张图」的槽号。批量重排时每个组件有各自的槽，
+   * 不能沿用切换前的 st.uv.slot —— 那是上一个对象的。 */
+  function uvSlotForUrl(mesh, url) {
+    if (!mesh || !mesh.faceSlots) return -1;
+    var maps = (st.doc && st.doc.materials && st.doc.materials.slotMaps) || [];
+    for (var i = 0; i < mesh.faceSlots.length; i++) {
+      var s = mesh.faceSlots[i] | 0;
+      if (!url || ((maps[s] || '') === url)) return s;
+    }
+    return -1;
+  }
+  function uvBatchAll(on) {
+    var rows = uvSharedOwners(uvCurrentSlot());
+    var next = Object.create(null);
+    if (on) rows.forEach(function (r) { next[r.id] = 1; });
+    st.uv.batchSel = next;
+    uvRenderComps();
+    setStatus((on ? '已全选 ' + rows.length + ' 个共用组件' : '已清空勾选') + '（批量独立重排）');
+  }
+  /* 批量独立重排：对勾选的每个组件逐个「切过去 → 重排 → 脱离」。
+   *
+   * 必须串行：每一步都要改 st.mesh / st.uv.slot / st.node（全局单例），
+   * 并发会让后一个把前一个的网格换掉，重采样就写到别人身上。
+   * 每个组件重排完会切出自己的独占槽，所以原共享图上的人会一个个减少 ——
+   * 这正是「脱离」的意思，因此待办列表要在开始时就定下来。 */
+  function uvDetachRepackBatch() {
+    var slot = uvCurrentSlot();
+    var url = uvSlotImageUrl(slot);
+    var rows = uvSharedOwners(slot);
+    var sel = rows.filter(function (r) { return st.uv.batchSel[r.id]; });
+    if (!sel.length) { uvToast('先在左栏勾选要重排的组件'); return false; }
+    /* 勾的是「组件」，就按整个组件处理：清掉 UV 选择，
+     * 否则第一个对象会沿用上一次的零散选中，只重排局部（其余对象在 uvPickComp 里已被清空）。 */
+    st.uv.corners = [];
+    st.uv.cornerSet = Object.create(null);
+    st.uv.selFaces = Object.create(null);
+    var i = 0, okCount = 0, skipped = [];
+    var step = function () {
+      if (i >= sel.length) {
+        st.uv.batchSel = Object.create(null);
+        uvRenderComps();
+        setStatus('批量独立重排：' + okCount + ' / ' + sel.length + ' 个组件已脱离原贴图' +
+          (skipped.length ? '；跳过 ' + skipped.join('、') : ''));
+        if (!okCount) uvToast('批量重排没有成功（' + skipped.join('、') + '）', true);
+        return;
+      }
+      var r = sel[i++];
+      uvPickComp(r.id);
+      /* uvPickComp 里换 st.mesh 是排在 setTimeout(0) 的，等它落地再动手 */
+      setTimeout(function () {
+        var s2 = uvSlotForUrl(st.mesh, url);
+        if (s2 >= 0) st.uv.slot = s2;
+        uvDetachRepackOne(s2 >= 0 ? s2 : uvCurrentSlot(), function (good, why) {
+          if (good) okCount++; else skipped.push(r.name + '（' + why + '）');
+          step();
+        });
+      }, 280);
+    };
+    setStatus('批量独立重排：共 ' + sel.length + ' 个组件，逐个重排并脱离原贴图…');
+    step();
     return true;
   }
   function uvRenderLayerPanel() {
@@ -2055,6 +2146,13 @@
         }
         if (t.dataset.uvcmd) { uvCommand(t.dataset.uvcmd); return; }
         if (t.dataset.uvact) { uvCommand(t.dataset.uvact); return; }
+        /* 勾选框只管「参与批量」，点名字仍是「切过去看」——两种操作不互相抢 */
+        if (t.dataset.uvbatch) {
+          var bid = t.dataset.uvbatch;
+          if (st.uv.batchSel[bid]) delete st.uv.batchSel[bid]; else st.uv.batchSel[bid] = 1;
+          uvRenderComps();
+          return;
+        }
         if (t.dataset.uvcomp) { uvPickComp(t.dataset.uvcomp); return; }
         if (t.dataset.uvsec) {
           var grp = t.parentNode;
@@ -2306,6 +2404,9 @@
         case 'detachRepack':
           uvDetachRepack();
           break;
+        case 'batchAll': uvBatchAll(true); break;
+        case 'batchNone': uvBatchAll(false); break;
+        case 'batchDetach': uvDetachRepackBatch(); break;
         case 'normalize':
           uvApplyEdit('统一尺寸', function (mesh) {
             return S.normalizeIslands(mesh, uvSelectedOrAllFaceIds(), 0.35);
