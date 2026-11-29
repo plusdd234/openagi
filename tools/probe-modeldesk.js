@@ -29,8 +29,10 @@ const info = (name, extra) => console.log(' ·· ' + name + (extra ? ' · ' + ex
 const GROUPS = {
   all: null,
   bone: ['1', '12.5', '12.6', '12.6b'],
-  uv: ['1', '11.5#2', '11.6#2', '11.9#2'],
+  uv: ['1', '11.5#2', '11.6#2', '11.9#2', '11.9c'],
   view: ['1', '2', '2.5', '2.6', '4', '4b', '5', '6', '7', '7.2', '7.2b', '7.2c', '7.3', '7.3b', '7.4', '7.5'],
+  /* 内容浏览器：库列表 / 置于 / 打开 + 关卡改名（11.9d 依赖 11.9 造的那份资产 mock） */
+  dock: ['1', '11.9', '11.9d'],
 };
 const ARGV = process.argv.slice(2);
 const GARG = ((ARGV.find(function (a) { return a.indexOf('--group=') === 0; }) || '').split('=')[1] || 'all').trim();
@@ -2056,6 +2058,113 @@ let opened, st0, stateShape, tone, verts, inv, grid, quad, cube, VIEWS, moved, k
     '置于后有状态提示，内容浏览器保持展开', placed.status);  }
 
   if (want('11.9b')) { /* 11.9b 材质不串：源材质整体并入后，新旧对象各用自己的槽位与稳定 id */
+  if (want('11.9d')) { /* 11.9d 内容浏览器里给关卡改名：库里资产名 + 当前场景关卡名一起改 */
+  const dockRen = await page.evaluate(async () => {
+    const API = window.modelDesk;
+    const S = window.SeedModel.Scene;
+    const sleep = ms => new Promise(r => setTimeout(r, ms));
+    const out = {};
+    window.__renamed = [];
+    /* 这一段会换掉整个桌面端 mock，收尾必须还回去 ——
+     * 后面「打开资产」「普通 GLB 导入」几段都依赖上一份 mock 里的真实 dataURL。 */
+    const savedDesk = window.openagiDesktop;
+    /* 可变资产表：assetRename 之后 assetList 要返回新名字，否则「刷新列表」会把名字变回去 */
+    window.__assets = [
+      { id: 'asset-lv-1', name: '场景_主关卡.glb', kind: 'model', ext: 'glb', level: 1,
+        levelId: 'lv-1', levelName: '主关卡', nodeCount: 3, size: 512, updated: 1750000000000 },
+      { id: 'asset-md-1', name: '普通模型.glb', kind: 'model', ext: 'glb', size: 256, updated: 1750000000000 }
+    ];
+    window.openagiDesktop = {
+      assetPut: async o => ({ ok: true, asset: { id: o.id, name: o.name } }),
+      assetList: async () => ({ ok: true, assets: window.__assets.map(a => Object.assign({}, a)) }),
+      assetRead: async () => ({ ok: false }),
+      assetThumb: async () => ({ ok: false }),
+      assetRename: async (ids, name) => {
+        window.__renamed.push({ ids: ids, name: name });
+        window.__assets.forEach(a => { if (ids.indexOf(a.id) >= 0) a.name = name; });
+        return { ok: true, renamed: ids.map(id => ({ id: id, name: name })) };
+      }
+    };
+
+    /* 先在文档里造一关并认领这个资产，验证「两边一起改」 */
+    const doc = API.getDocument();
+    const lv = S.levelCreate(doc, '旧关卡名');
+    lv.assetId = 'asset-lv-1';
+
+    /* 换了资产表必须重新拉一次：内容浏览器是「打开时读一遍」，
+     * 只切筛选的话手里还是上一段那一条旧资产。 */
+    const rf = document.querySelector('[data-md-dock="refresh"]');
+    if (rf) rf.click();
+    await sleep(700);
+    const fLevel = document.querySelector('[data-md-cbf="level"]');
+    out.filterOk = !!fLevel;
+    if (fLevel) fLevel.click();
+    await sleep(400);
+
+    const lvCard = document.querySelector('[data-md-cb-id="asset-lv-1"]');
+    out.lvCard = !!lvCard;
+    out.lvBtns = lvCard ? [...lvCard.querySelectorAll('.md-cb-btn')].map(b => b.textContent.trim()) : [];
+    out.hasRename = !!(lvCard && lvCard.querySelector('[data-md-cb-rename]'));
+
+    /* 切回「全部」，普通模型卡不该有改名按钮 */
+    const fAll = document.querySelector('[data-md-cbf="all"]');
+    if (fAll) fAll.click();
+    await sleep(300);
+    const mdCard = document.querySelector('[data-md-cb-id="asset-md-1"]');
+    out.mdBtns = mdCard ? [...mdCard.querySelectorAll('.md-cb-btn')].map(b => b.textContent.trim()) : [];
+    if (fLevel) fLevel.click();
+    await sleep(300);
+
+    /* 点「改名」→ 轻量输入框，初始值是去掉扩展名的基名 */
+    const renBtn = document.querySelector('[data-md-cb-rename="asset-lv-1"]');
+    out.renameClicked = !!renBtn;
+    if (renBtn) renBtn.click();
+    await sleep(240);
+    const box = document.getElementById('mdAskText');
+    out.askShown = !!box;
+    const inp = box ? box.querySelector('.md-asktext-i') : null;
+    out.askInit = inp ? inp.value : '';
+    if (inp) {
+      inp.value = '改名后关卡';
+      box.querySelector('[data-md-ask="ok"]').click();
+    }
+    await sleep(900);
+
+    out.calls = window.__renamed.slice();
+    out.docLevel = (S.levelById(doc, lv.id) || {}).name || '';
+    /* 重新查一次卡片：paintDock 是整块换 innerHTML，早先抓的节点已经脱离文档，
+     * 读它只会读到旧名字。 */
+    const lvCard2 = document.querySelector('[data-md-cb-id="asset-lv-1"]');
+    out.cardName = lvCard2 ? (lvCard2.querySelector('.md-cb-meta b') || {}).textContent : '';
+    const stEl = document.getElementById('mdStatus') || document.querySelector('.md-status');
+    out.status = stEl ? stEl.textContent.trim() : '';
+
+    /* 收尾：删掉造出来的那一关，别影响后面的段落 */
+    try { if (S.levelDelete) S.levelDelete(doc, lv.id); } catch (e) {}
+    const fAll2 = document.querySelector('[data-md-cbf="all"]');
+    if (fAll2) fAll2.click();
+    window.openagiDesktop = savedDesk;
+    if (rf) rf.click();
+    return out;
+  });
+  check(dockRen.lvCard && dockRen.hasRename &&
+    dockRen.lvBtns.indexOf('改名') >= 0 && dockRen.lvBtns.length === 3 &&
+    dockRen.mdBtns.indexOf('改名') < 0 && dockRen.mdBtns.length === 2,
+    '内容浏览器里只有关卡卡片带「改名」，普通模型卡片没有',
+    JSON.stringify({ lv: dockRen.lvBtns, model: dockRen.mdBtns }));
+  check(dockRen.askShown && dockRen.askInit === '场景_主关卡',
+    '点「改名」弹出输入框，初始值是去掉 .glb 的基名（扩展名不让人手打）',
+    JSON.stringify({ shown: dockRen.askShown, init: dockRen.askInit }));
+  check(dockRen.calls.length === 1 && dockRen.calls[0].name === '改名后关卡.glb' &&
+    dockRen.calls[0].ids.join(',') === 'asset-lv-1',
+    '改名调用落到资产库：带上原扩展名，只动这一条资产',
+    JSON.stringify(dockRen.calls));
+  check(dockRen.docLevel === '改名后关卡' && /同步更新/.test(dockRen.status),
+    '当前场景里对应的关卡同步改名，状态行说明两边都改了',
+    JSON.stringify({ docLevel: dockRen.docLevel, status: dockRen.status }));
+  check(dockRen.cardName === '改名后关卡.glb',
+    '刷新后卡片显示新名字（不是把旧名字又读回来）', JSON.stringify({ name: dockRen.cardName }));  }
+
   const matIso = await page.evaluate(() => {
     const s = window.modelDesk.getState();
     const doc = window.modelDesk.getDocument();
@@ -8864,7 +8973,7 @@ Connections:  {
     /不再引用原贴图/.test(uvShare.detach.toast),
     '独立重排：重排 UV 后按旧 UV 重采样出新贴图并落到独占槽，旧图层栈清空（不再引用原贴图）',
     JSON.stringify(uvShare.detach));  }
-  /* 11.9c 批量独立重排：左栏勾选多个共用组件，一次把每个都切出自己的贴图。
+  if (want('11.9c')) { /* 11.9c 批量独立重排：左栏勾选多个共用组件，一次把每个都切出自己的贴图。
    * 这一段先把两个对象重新指到同一张新图（共享关系是前提），再走真实点击。 */
   const uvBatch = await page.evaluate(async () => {
     const API = window.modelDesk;
@@ -8975,7 +9084,7 @@ Connections:  {
       uvA: uvBatch.signChangedA, uvB: uvBatch.signChangedB
     }));
   check(/批量独立重排/.test(uvBatch.status) && /\d+\s*\/\s*\d+/.test(uvBatch.status),
-    '批量结束后状态行报告「N / M 个组件已脱离原贴图」', JSON.stringify({ status: uvBatch.status }));
+    '批量结束后状态行报告「N / M 个组件已脱离原贴图」', JSON.stringify({ status: uvBatch.status })); }
   check(errors.length === 0, '打开与操作期间无 pageerror', errors.slice(0, 3).join(' | '));
 
   await browser.close();

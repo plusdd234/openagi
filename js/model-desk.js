@@ -11682,6 +11682,10 @@
       openAssetById(t.dataset.mdCbOpen);
       return;
     }
+    if (t.dataset.mdCbRename) {
+      dockRenameLevel(t.dataset.mdCbRename);
+      return;
+    }
     if (t.dataset.mdSoftreset) {
       resetSoftCurve();
       return;
@@ -14133,6 +14137,78 @@
   function isLevelAsset(a) {
     return !!(a && (a.level === 1 || a.level === true || a.source === 'modeldesk-level'));
   }
+  /* 资产名带扩展名（「场景_主关卡.glb」），用户改的是基名 —— 扩展名由资产决定，
+   * 不该让人手打，打错了还会出现「.glb.glb」。 */
+  function dockAssetBase(a) {
+    var n = String((a && a.name) || '');
+    var ext = String((a && a.ext) || '').toLowerCase();
+    var tail = ext ? '.' + ext : '';
+    if (tail && n.toLowerCase().slice(-tail.length) === tail) return n.slice(0, -tail.length);
+    var dot = n.lastIndexOf('.');
+    return dot > 0 ? n.slice(0, dot) : n;
+  }
+  /* 这个资产对应当前场景里的哪一关：优先按资产 id（保存关卡时写进 lv.assetId），
+   * 其次按资产 meta 里记的 levelId。都认不出就是「库里有、场景里没有」。 */
+  function levelIdOfAsset(a) {
+    var doc = st.doc, S = SeedModel.Scene;
+    if (!a || !doc || !S || !S.levelById) return '';
+    var list = (S.levelsOf ? S.levelsOf(doc) : (doc.levels || [])) || [];
+    for (var i = 0; i < list.length; i++) {
+      var lv = list[i];
+      if (lv && lv.assetId && lv.assetId === a.id) return lv.id;
+    }
+    if (a.levelId) {
+      var byId = S.levelById(doc, a.levelId);
+      if (byId) return byId.id;
+    }
+    return '';
+  }
+  /* 内容浏览器里给关卡改名：改库里的资产名，若当前场景还挂着这一关就同步改文档里的关卡名。
+   * 只改一边会立刻对不上 —— 库里叫 A、关卡面板还叫 B，下次「保存关卡」又把名字写回去。 */
+  function dockRenameLevel(assetId) {
+    var a = null;
+    (st.dockAssets || []).forEach(function (x) { if (!a && x.id === assetId) a = x; });
+    if (!a) return false;
+    var cur = dockAssetBase(a);
+    askText('关卡名称', cur, function (nm) {
+      var name = String(nm || '').trim();
+      if (!name || name === cur) return;
+      var d = deskApi();
+      if (!d || typeof d.assetRename !== 'function') {
+        setStatus('这一版改不了资产名：网页版没有模型库，桌面端需重启以加载新接口', true);
+        return;
+      }
+      var ext = String(a.ext || 'glb').toLowerCase();
+      var label = ext ? (name + '.' + ext) : name;
+      /* 先改文档（同步、不会失败），再改库（异步）：
+       * 顺序反过来的话，库改成了、文档没改成，两边就永久对不上。 */
+      var lvid = levelIdOfAsset(a);
+      var docDone = false;
+      if (lvid) {
+        var S = SeedModel.Scene;
+        docDone = !!(S && S.levelRename && S.levelRename(st.doc, lvid, name));
+        if (docDone) paintOutline();
+      }
+      setStatus('正在把「' + cur + '」改名为「' + name + '」…');
+      Promise.resolve(d.assetRename([a.id], label)).then(function (r) {
+        if (!(r && r.ok)) {
+          var why = (r && (r.message || (r.failed && r.failed[0] &&
+            (r.failed[0].message || r.failed[0].error)))) || '未知原因';
+          setStatus('改名失败：' + why, true);
+          return;
+        }
+        a.name = label;
+        a.levelName = name;
+        paintDock();
+        refreshDockAssets();
+        setStatus('关卡已改名为「' + name + '」' +
+          (docDone ? '，当前场景里的关卡名同步更新' : '（当前场景没有这一关，只改了库里的名字）'));
+      }).catch(function (e) {
+        setStatus('改名失败：' + String((e && e.message) || e), true);
+      });
+    });
+    return true;
+  }
   function dockAssetHtml(a) {
     var th = st.dockThumbs[a.id];
     var ext = String(a.ext || '').toLowerCase();
@@ -14150,6 +14226,8 @@
           (lv ? '把这一关追加到当前场景（保留关卡分组）' : '追加到当前场景') + '">置于</button>' +
         '<button type="button" class="md-cb-btn primary" data-md-cb-open="' + esc(a.id) + '" title="' +
           (lv ? '清空场景并打开这一关' : '清空场景并载入这个模型') + '">打开</button>' +
+        (lv ? '<button type="button" class="md-cb-btn" data-md-cb-rename="' + esc(a.id) + '"' +
+          ' title="改这一关的名字：库里资产名与当前场景的关卡名一起改，否则两边对不上">改名</button>' : '') +
       '</div>'
       : '<div class="md-cb-acts"><span class="md-cb-tag" title="暂只支持 GLB / GLTF / OBJ">暂不支持 ' + esc(ext.toUpperCase() || '该格式') + '</span></div>';
     return '<article class="md-cb-card' + (lv ? ' md-cb-level' : '') + '" data-md-cb-id="' + esc(a.id) + '">' +
