@@ -2060,6 +2060,41 @@ async function clickUvText(page, re) {
   return true;
 }
 
+/* 点「保存」把展开结果留在 Tripo 侧。
+ * 这一步不能省：智能 UV 页生成完只是**预览**，不点保存就导出，拿到的是**旧 UV**
+ * —— 实测就是这样：新对象导进来了，UV 布局图跟原来一模一样。
+ * 保存按钮点一次通常就够；点完可能变灰 / 变成「已保存」，所以按「还在就重试」的循环来，
+ * 直到按钮消失或禁用为止。 */
+async function saveUvResult(page, timeoutSec) {
+  const deadline = Date.now() + Math.min(90000, Math.max(30, Number(timeoutSec) || 60) * 1000);
+  let clicks = 0;
+  while (Date.now() < deadline) {
+    const st = await page.evaluate(() => {
+      const nm = s => (s || '').replace(/\s+/g, ' ').trim();
+      const b = Array.from(document.querySelectorAll('button'))
+        .find(x => /^保存$/.test(nm(x.innerText)) && x.getBoundingClientRect().width > 0);
+      if (!b) return { found: false };
+      return { found: true, dis: !!b.disabled };
+    }).catch(() => ({ found: false }));
+    if (!st.found) {
+      if (!clicks) return { ok: false, message: '没有找到「保存」按钮：无法把 UV 结果留在 Tripo 侧' };
+      log(`保存按钮已消失（点了 ${clicks} 次），继续下一步`);
+      return { ok: true, clicks };
+    }
+    if (!st.dis) {
+      const hit = await clickUvText(page, /^保存$/);
+      if (hit) {
+        clicks++;
+        log(`已点「保存」（第 ${clicks} 次），等待 Tripo 落盘…`);
+      }
+    }
+    await sleep(2200);
+  }
+  if (!clicks) return { ok: false, message: '「保存」按钮一直不可点，UV 结果没有保存' };
+  log(`保存等待超时，但已点过 ${clicks} 次，按已保存继续`);
+  return { ok: true, clicks, warn: true };
+}
+
 // 导出面板里点主按钮下载（导出 → 面板 → 导出）
 async function exportUvModel(context, page, timeoutSec) {
   const got = [];
@@ -2133,7 +2168,13 @@ async function runUvOnce(context, page, opts = {}) {
         if (ok) { started = true; log('已开始展开 UV，等待完成…'); }
       }
     } else if (s.done) {
-      log('UV 展开完成，开始导出…');
+      /* 必须先保存：Tripo 生成完只是预览，不点「保存」直接导出，拿到的是**旧 UV**。
+       * 这一步以前漏了 —— 表现就是「导入成新对象，UV 布局图跟原来一模一样」。 */
+      log('UV 展开完成，先点「保存」把结果留在 Tripo 侧…');
+      const sv = await saveUvResult(page, 90);
+      if (!sv.ok) return { ok: false, message: sv.message || '没能保存 UV 结果，导出会拿到旧 UV' };
+      await sleep(1200);
+      log(`UV 结果已保存（点了 ${sv.clicks} 次），开始导出…`);
       break;
     } else if (s.failed) {
       return { ok: false, message: 'Tripo UV 展开失败，请稍后重试' };

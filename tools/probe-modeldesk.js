@@ -9764,6 +9764,83 @@ Connections:  {
     /新对象|失败/.test(rmTxt),
     '失败时把「Tripo 返回几面 / 原网格几面」写进提示与状态行，并说明改走新对象',
     JSON.stringify({ msg: uvAiRemesh.msg, status: String(uvAiRemesh.status).slice(0, 120) }));
+  /* 11.23e 按钮的「没保存」检查：Tripo 生成完不点保存，导出的是旧 UV。
+   * 桩返回一份**UV 与当前网格逐角相同**的 GLB —— 正确行为是当场拦下并说明原因，
+   * 而不是把旧 UV 当新结果导成新对象（那正是用户遇到的现象）。 */
+  const uvAiSame = await page.evaluate(async () => {
+    const sleep = ms => new Promise(r => setTimeout(r, ms));
+    const API = window.modelDesk;
+    const THREE = window.THREE;
+    const out = {};
+    const mb = document.querySelector('.md-pdock-b[data-md-page="material"]');
+    if (mb) mb.click();
+    await sleep(500);
+
+    const mesh = API.__debug().mesh;
+    const nodesBefore = API.getDocument().nodes.filter(n => n.type === 'mesh').length;
+    const undoBefore = API.getState().undo;
+
+    /* 逐角照抄当前 UV：等价于「Tripo 把原模型原样吐回来」 */
+    const off = mesh.faceOffsets, fi = mesh.faceIndices, P = mesh.positions, UV = mesh.uvs;
+    const pos = [], uv = [];
+    for (let f = 0; f < off.length - 1; f++) {
+      const a0 = off[f] | 0, b0 = off[f + 1] | 0;
+      for (let c = a0 + 1; c + 1 < b0; c++) {
+        for (const ci of [a0, c, c + 1]) {
+          const vi = fi[ci];
+          pos.push(P[vi * 3], P[vi * 3 + 1], P[vi * 3 + 2]);
+          uv.push(UV[ci * 2], UV[ci * 2 + 1]);
+        }
+      }
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+    const root = new THREE.Group();
+    root.add(new THREE.Mesh(geo, new THREE.MeshStandardMaterial()));
+    const glb = await new Promise((res2, rej) => new THREE.GLTFExporter().parse(root, res2, rej, { binary: true }));
+    const url = await new Promise(res2 => {
+      const fr = new FileReader();
+      fr.onload = () => res2(fr.result);
+      fr.readAsDataURL(new Blob([glb], { type: 'model/gltf-binary' }));
+    });
+
+    const savedFn = window.wfTripoWebUv;
+    const savedDesk = window.openagiDesktop;
+    window.openagiDesktop = Object.assign({}, savedDesk || {}, {
+      assetPut: async o => ({ ok: true, asset: { id: 'uv-asset-3', name: o.name } }),
+      assetRead: async () => ({ ok: true, dataURL: url }),
+      assetList: async () => ({ ok: true, assets: [] }),
+      assetThumb: async () => ({ ok: false })
+    });
+    window.wfTripoWebUv = async () => ({ url: url, file: 'x.glb', size: glb.byteLength });
+
+    const btn = document.getElementById('mdUvAiBtn');
+    btn.click();
+    for (let i = 0; i < 50; i++) {
+      await sleep(180);
+      if (!document.getElementById('mdUvAiBtn').disabled &&
+        (document.getElementById('mdUvAiMsg').textContent || '').trim()) break;
+    }
+    await sleep(500);
+
+    out.msg = document.getElementById('mdUvAiMsg').textContent.trim();
+    out.status = (document.getElementById('mdStatus') || {}).textContent || '';
+    out.nodesBefore = nodesBefore;
+    out.nodesAfter = API.getDocument().nodes.filter(n => n.type === 'mesh').length;
+    out.undoDelta = API.getState().undo - undoBefore;
+    window.wfTripoWebUv = savedFn;
+    window.openagiDesktop = savedDesk;
+    return out;
+  });
+  const sameTxt = String(uvAiSame.msg || '') + ' | ' + String(uvAiSame.status || '');
+  check(/保存/.test(sameTxt) && /旧 UV/.test(sameTxt) &&
+    uvAiSame.nodesAfter === uvAiSame.nodesBefore && uvAiSame.undoDelta === 0,
+    'UV 与原来一致时当场拦下：提示「网页端没点保存、导出的是旧 UV」，不改对象也不导新对象',
+    JSON.stringify({
+      msg: uvAiSame.msg, status: String(uvAiSame.status).slice(0, 110),
+      nodes: uvAiSame.nodesBefore + '->' + uvAiSame.nodesAfter, undo: uvAiSame.undoDelta
+    }));
   check(errors.length === 0, '打开与操作期间无 pageerror', errors.slice(0, 3).join(' | '));
 
   await browser.close();

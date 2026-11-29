@@ -2193,6 +2193,35 @@
     return st.uvAi;
   }
 
+  /* 「Tripo 到底有没有给新 UV」——把返回网格的 UV 与当前网格的 UV 都取成
+   * 排序后的量化多重集来比。相等就说明导出的是**旧 UV**：
+   * Tripo 智能 UV 页生成完只是预览，不在网页上点「保存」就导出，拿到的是原 UV。
+   * 这一条检查比「对位失败」更靠前、也更准确 —— 对位失败是症状，没保存才是病因。 */
+  function uvAiUvKeySet(uvs, count) {
+    var out = [];
+    for (var i = 0; i < count; i++) {
+      out.push(Math.round((uvs[i * 2] || 0) * 1e4) + ',' + Math.round((uvs[i * 2 + 1] || 0) * 1e4));
+    }
+    out.sort();
+    return out;
+  }
+  function uvAiUvSame(geo, mesh) {
+    try {
+      var uvA = geo && geo.getAttribute ? geo.getAttribute('uv') : null;
+      if (!uvA || !mesh || !mesh.uvs) return false;
+      var mine = uvAiUvKeySet(mesh.uvs, Math.floor(mesh.uvs.length / 2));
+      var theirs = uvAiUvKeySet([].concat.apply([], (function () {
+        var arr = [];
+        for (var i = 0; i < uvA.count; i++) arr.push([uvA.getX(i), uvA.getY(i)]);
+        return arr;
+      })()), uvA.count);
+      /* 角数不同就不是「原样退回」，交给对位去判断 */
+      if (mine.length !== theirs.length) return false;
+      for (var k = 0; k < mine.length; k++) if (mine[k] !== theirs[k]) return false;
+      return true;
+    } catch (e) { return false; }
+  }
+
   /* ============ UV 对位：容差 + 包围盒归一化 ============
    * 上一版按「坐标量化到 1e-5」做三角形键，实测一律走成「作为新对象导入」。
    * 原因不在对位逻辑，而在「精确相等」这个前提根本不成立：
@@ -2491,6 +2520,16 @@
       var buf = await tripoUvPullBytes(r.url);
       var got = await uvAiMeshFromGlb(buf);
 
+      /* 先查「有没有新 UV」：Tripo 智能 UV 生成完只是预览，网页上不点「保存」就导出，
+       * 拿到的是旧 UV。这一条比后面的对位失败更接近病因 —— 直接说清楚，
+       * 不要把一个「没保存」的问题报成「拓扑对不上」，更不要把旧 UV 当新结果导进来。 */
+      if (uvAiUvSame(got.geo, mesh)) {
+        var why0 = 'Tripo 返回的 UV 与原来完全一致：网页端没点「保存」（免费可重试 3 次），导出的是旧 UV';
+        uvAiSetMsg(why0);
+        setStatus('AI 生成 UV：' + why0, true);
+        return false;
+      }
+
       /* 结果按纹理生成同样的路子入库：先落资产库，需要新对象时才从库里追加。
        * 入库失败不阻断主流程 —— 写回当前网格只需要内存里的字节。 */
       var outUrl = '';
@@ -2598,7 +2637,8 @@
           '<em id="mdUvAiMsg"></em>' +
         '</div>' +
       '</div>' +
-      '<div class="md-note">岛的形状与留白一眼可见；利用率 = 被 UV 覆盖的贴图面积占比（重叠只算一次）。</div>' +
+      '<div class="md-note">岛的形状与留白一眼可见；利用率 = 被 UV 覆盖的贴图面积占比（重叠只算一次）。' +
+        'AI 生成需在 Tripo 网页点「保存」才保留结果（免费重试 ×3），不点保存导出的是旧 UV。</div>' +
       '</div></div>';
   }
 
