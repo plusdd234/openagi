@@ -2193,77 +2193,234 @@
     return st.uvAi;
   }
 
-  /* 坐标键：量化到 1e-5 米（与网格焊接同一口径），三角形用排序后的三键拼接，
-   * 这样与顶点绕序无关；角自身的 UV 另存，写入时再按坐标找回对应角。 */
-  var UV_AI_Q = 1e5;
-  function uvAiQ(v) { return Math.round((Number(v) || 0) * UV_AI_Q); }
+  /* ============ UV 对位：容差 + 包围盒归一化 ============
+   * 上一版按「坐标量化到 1e-5」做三角形键，实测一律走成「作为新对象导入」。
+   * 原因不在对位逻辑，而在「精确相等」这个前提根本不成立：
+   *   1) GLB 是 float32，一圈往返就掉精度；
+   *   2) Tripo 展开前通常把模型居中 / 按包围盒缩放（智能 UV 的常规前处理）；
+   *   3) 节点变换可能被烘进顶点。
+   * 任何一条成立，精确键就全灭 —— 一条也对不上。
+   *
+   * 现在：两边各自按包围盒归一化（平移到中心、除以对角线长），三角形质心进空间哈希，
+   * 每个原网格三角在容差内找候选、用 6 种顶点对应取残差最小的一种；
+   * 容差从小往大试。全部对上才写回 —— 少一个三角就整体放弃，
+   * 因为半对半错会把一部分面钉在新布局、一部分留在旧布局，比不动更糟。
+   * 写回用的是 Tripo 返回的原始 UV 值，归一化只服务于「找对应」。 */
 
-  /* 把 Tripo 返回的几何按坐标对位写进 mesh.uvs（不落地，先算出来）。
-   * 返回 { ok, uvs, tris } 或 { ok:false, why }。 */
-  function uvAiMapUvs(geo, mesh) {
+  /* 三角形列表：[{ p: [[x,y,z]×3], uv: [[u,v]×3], corners: [网格角下标×3] }] */
+  function uvAiTrisFromGeo(geo, matrix) {
     var pos = geo && geo.getAttribute ? geo.getAttribute('position') : null;
     var uvA = geo && geo.getAttribute ? geo.getAttribute('uv') : null;
-    if (!pos || !uvA) return { ok: false, why: '返回的模型里没有 UV' };
+    if (!pos || !uvA) return { err: '返回的模型里没有 UV' };
     var idx = geo.getIndex ? geo.getIndex() : null;
     var triN = idx ? Math.floor(idx.count / 3) : Math.floor(pos.count / 3);
-    if (!triN) return { ok: false, why: '返回的模型没有三角面' };
-    function keyAt(i) { return uvAiQ(pos.getX(i)) + ',' + uvAiQ(pos.getY(i)) + ',' + uvAiQ(pos.getZ(i)); }
-
-    var map = Object.create(null), dup = 0;
+    if (!triN) return { err: '返回的模型没有三角面' };
+    var v = THREE ? new THREE.Vector3() : null;
+    var out = new Array(triN);
     for (var t = 0; t < triN; t++) {
       var ids = idx
         ? [idx.getX(t * 3) | 0, idx.getX(t * 3 + 1) | 0, idx.getX(t * 3 + 2) | 0]
         : [t * 3, t * 3 + 1, t * 3 + 2];
-      var ks = [keyAt(ids[0]), keyAt(ids[1]), keyAt(ids[2])];
-      var sk = ks.slice().sort();
-      var k = sk[0] + '|' + sk[1] + '|' + sk[2];
-      if (map[k]) { dup++; continue; }     /* 同位重合三角：键撞了，不能用来对位 */
-      map[k] = { ks: ks, uvs: [[uvA.getX(ids[0]), uvA.getY(ids[0])],
-        [uvA.getX(ids[1]), uvA.getY(ids[1])], [uvA.getX(ids[2]), uvA.getY(ids[2])]] };
+      var P3 = [], U2 = [];
+      for (var j = 0; j < 3; j++) {
+        var i2 = ids[j];
+        if (v && matrix) {
+          /* 节点变换烘进顶点：GLTFLoader 给的是局部坐标，matrixWorld 里还带着缩放 / 旋转 */
+          v.set(pos.getX(i2), pos.getY(i2), pos.getZ(i2)).applyMatrix4(matrix);
+          P3.push([v.x, v.y, v.z]);
+        } else {
+          P3.push([pos.getX(i2), pos.getY(i2), pos.getZ(i2)]);
+        }
+        U2.push([uvA.getX(i2), uvA.getY(i2)]);
+      }
+      out[t] = { p: P3, uv: U2, corners: null };
     }
-    if (dup) return { ok: false, why: '返回的网格里有 ' + dup + ' 处重合三角形，按坐标对不上' };
+    return { tris: out };
+  }
 
+  function uvAiTrisFromMesh(mesh) {
     var off = mesh.faceOffsets, fi = mesh.faceIndices, P = mesh.positions;
     var nF = Math.max(0, (off.length - 1) | 0);
-    var out = new Float32Array(mesh.uvs ? mesh.uvs.length : 0);
-    var hit = 0, miss = 0;
-    function vKey(vi) { return uvAiQ(P[vi * 3]) + ',' + uvAiQ(P[vi * 3 + 1]) + ',' + uvAiQ(P[vi * 3 + 2]); }
+    var out = [];
     for (var f = 0; f < nF; f++) {
       var a0 = off[f] | 0, b0 = off[f + 1] | 0;
       /* 面可能是四边形，扇形三角化（0,i,i+1）—— Tripo 那边是三角，必须同口径 */
       for (var c = a0 + 1; c + 1 < b0; c++) {
-        var tri = [a0, c, c + 1];
-        var tks = [vKey(fi[tri[0]]), vKey(fi[tri[1]]), vKey(fi[tri[2]])];
-        var sks = tks.slice().sort();
-        var rec = map[sks[0] + '|' + sks[1] + '|' + sks[2]];
-        if (!rec) { miss++; continue; }
+        var cs = [a0, c, c + 1], P3 = [];
         for (var j = 0; j < 3; j++) {
-          var at = rec.ks.indexOf(tks[j]);
-          if (at < 0) { miss++; continue; }
-          out[tri[j] * 2] = rec.uvs[at][0];
-          out[tri[j] * 2 + 1] = rec.uvs[at][1];
+          var vi = fi[cs[j]];
+          P3.push([P[vi * 3], P[vi * 3 + 1], P[vi * 3 + 2]]);
         }
-        hit++;
+        out.push({ p: P3, uv: null, corners: cs });
       }
     }
-    if (!hit) return { ok: false, why: '三角一个都没对上（拓扑差异太大）' };
-    if (miss) return { ok: false, why: miss + ' 个三角对不上（拓扑差异太大）' };
-    return { ok: true, uvs: out, tris: hit };
+    return out;
   }
 
-  /* 从 GLB 字节里抠出第一个网格的几何（Tripo 返回的是标准 GLB） */
-  function uvAiGeometryFromGlb(buf) {
+  function uvAiBboxOf(tris) {
+    var lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
+    for (var i = 0; i < tris.length; i++) {
+      var p = tris[i].p;
+      for (var j = 0; j < 3; j++) {
+        for (var k = 0; k < 3; k++) {
+          var val = p[j][k];
+          if (val < lo[k]) lo[k] = val;
+          if (val > hi[k]) hi[k] = val;
+        }
+      }
+    }
+    if (!isFinite(lo[0])) return { c: [0, 0, 0], s: 1 };
+    var d = Math.sqrt(Math.pow(hi[0] - lo[0], 2) + Math.pow(hi[1] - lo[1], 2) + Math.pow(hi[2] - lo[2], 2));
+    return {
+      c: [(lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2, (lo[2] + hi[2]) / 2],
+      s: d > 1e-9 ? d : 1,
+      diag: d
+    };
+  }
+
+  function uvAiNorm(tris, bb) {
+    var out = new Array(tris.length);
+    for (var i = 0; i < tris.length; i++) {
+      var t = tris[i], q = [[0, 0, 0], [0, 0, 0], [0, 0, 0]];
+      for (var j = 0; j < 3; j++) {
+        for (var k = 0; k < 3; k++) q[j][k] = (t.p[j][k] - bb.c[k]) / bb.s;
+      }
+      out[i] = { p: q, uv: t.uv, corners: t.corners };
+    }
+    return out;
+  }
+
+  function uvAiCentroid(t) {
+    return [
+      (t.p[0][0] + t.p[1][0] + t.p[2][0]) / 3,
+      (t.p[0][1] + t.p[1][1] + t.p[2][1]) / 3,
+      (t.p[0][2] + t.p[1][2] + t.p[2][2]) / 3
+    ];
+  }
+
+  /* 6 种顶点对应：Tripo 的绕序 / 起点都可能和原来不同 */
+  var UV_AI_PERMS = [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]];
+
+  function uvAiMatchOnce(meshTris, tripoTris, tol) {
+    var cell = Math.max(tol, 1e-6);
+    var grid = Object.create(null);
+    for (var i = 0; i < tripoTris.length; i++) {
+      var c0 = uvAiCentroid(tripoTris[i]);
+      var k0 = Math.floor(c0[0] / cell) + ',' + Math.floor(c0[1] / cell) + ',' + Math.floor(c0[2] / cell);
+      (grid[k0] || (grid[k0] = [])).push(i);
+    }
+    var used = Object.create(null);
+    var assign = [];
+    for (var m = 0; m < meshTris.length; m++) {
+      var mt = meshTris[m], mc = uvAiCentroid(mt);
+      var bx = Math.floor(mc[0] / cell), by = Math.floor(mc[1] / cell), bz = Math.floor(mc[2] / cell);
+      var best = null, bestCost = Infinity;
+      for (var dx = -1; dx <= 1; dx++) {
+        for (var dy = -1; dy <= 1; dy++) {
+          for (var dz = -1; dz <= 1; dz++) {
+            var bucket = grid[(bx + dx) + ',' + (by + dy) + ',' + (bz + dz)];
+            if (!bucket) continue;
+            for (var bi = 0; bi < bucket.length; bi++) {
+              var ti = bucket[bi];
+              if (used[ti]) continue;
+              var tt = tripoTris[ti];
+              for (var pi = 0; pi < 6; pi++) {
+                var pm = UV_AI_PERMS[pi], cost = 0, maxD2 = 0;
+                for (var j = 0; j < 3; j++) {
+                  var a = mt.p[j], b = tt.p[pm[j]];
+                  var d2 = Math.pow(a[0] - b[0], 2) + Math.pow(a[1] - b[1], 2) + Math.pow(a[2] - b[2], 2);
+                  cost += d2;
+                  if (d2 > maxD2) maxD2 = d2;
+                }
+                if (cost < bestCost) { bestCost = cost; best = { ti: ti, pm: pm, maxD: Math.sqrt(maxD2) }; }
+              }
+            }
+          }
+        }
+      }
+      if (best && best.maxD <= tol) {
+        used[best.ti] = 1;
+        assign.push({ m: m, ti: best.ti, pm: best.pm });
+      }
+    }
+    return assign;
+  }
+
+  /* 把 Tripo 返回的几何对位写进 mesh.uvs（不落地，先算出来）。
+   * pack = { geo, matrix }；返回 { ok, uvs, tris, tol } 或 { ok:false, why, diag }。 */
+  function uvAiMapUvs(pack, mesh) {
+    if (!pack || !pack.geo) return { ok: false, why: '没有取到返回的网格' };
+    var got = uvAiTrisFromGeo(pack.geo, pack.matrix);
+    if (got.err) return { ok: false, why: got.err };
+    var meshTris = uvAiTrisFromMesh(mesh);
+    if (!meshTris.length) return { ok: false, why: '当前网格没有面' };
+
+    var tripoRaw = got.tris;
+    var bbT = uvAiBboxOf(tripoRaw), bbM = uvAiBboxOf(meshTris);
+    var tripoN = uvAiNorm(tripoRaw, bbT), meshN = uvAiNorm(meshTris, bbM);
+
+    /* 容差按归一化后的对角线（=1）取；先严后宽。
+     * 太宽会把邻近的相似三角错认成对方 —— 所以上限只到 0.5% 对角线。 */
+    var tols = [0.0015, 0.005];
+    var best = null;
+    for (var ti2 = 0; ti2 < tols.length; ti2++) {
+      var asg = uvAiMatchOnce(meshN, tripoN, tols[ti2]);
+      if (!best || asg.length > best.assign.length) best = { assign: asg, tol: tols[ti2] };
+      if (asg.length === meshTris.length) break;
+    }
+
+    var diag = {
+      tripoTris: tripoRaw.length,
+      meshTris: meshTris.length,
+      matched: best ? best.assign.length : 0,
+      tol: best ? best.tol : 0,
+      tripoDiag: bbT.diag != null ? +Number(bbT.diag).toFixed(3) : 0,
+      meshDiag: bbM.diag != null ? +Number(bbM.diag).toFixed(3) : 0
+    };
+
+    if (!best || !best.assign.length) {
+      return {
+        ok: false, diag: diag,
+        why: '一个三角都没对上（Tripo 返回 ' + diag.tripoTris + ' 面，原网格 ' + diag.meshTris + ' 面）'
+      };
+    }
+    if (best.assign.length !== meshTris.length) {
+      return {
+        ok: false, diag: diag,
+        why: '只对上 ' + diag.matched + ' / ' + diag.meshTris + ' 个三角（Tripo 返回 ' +
+          diag.tripoTris + ' 面 / 原网格 ' + diag.meshTris + ' 面），说明它重新网格化过'
+      };
+    }
+
+    var out = new Float32Array(mesh.uvs ? mesh.uvs.length : 0);
+    for (var a2 = 0; a2 < best.assign.length; a2++) {
+      var rec = best.assign[a2];
+      var mt2 = meshTris[rec.m], tt2 = tripoRaw[rec.ti];
+      for (var j2 = 0; j2 < 3; j2++) {
+        var uv = tt2.uv[rec.pm[j2]];
+        out[mt2.corners[j2] * 2] = uv[0];
+        out[mt2.corners[j2] * 2 + 1] = uv[1];
+      }
+    }
+    return { ok: true, uvs: out, tris: best.assign.length, tol: best.tol, diag: diag };
+  }
+
+  /* 从 GLB 字节里抠出第一个网格：几何 + 它的世界矩阵。
+   * 矩阵必须一起带回来 —— 节点上的缩放 / 旋转不烘进去，坐标就跟原网格不在一个空间。 */
+  function uvAiMeshFromGlb(buf) {
     return new Promise(function (resolve, reject) {
       if (!THREE || !THREE.GLTFLoader) { reject(new Error('GLTFLoader 未加载')); return; }
       var loader = new THREE.GLTFLoader();
       loader.parse(buf, '', function (gltf) {
         var found = null;
         try {
+          gltf.scene.updateMatrixWorld(true);
           gltf.scene.traverse(function (o) {
-            if (!found && o.isMesh && o.geometry && o.geometry.getAttribute('position')) found = o.geometry;
+            if (!found && o.isMesh && o.geometry && o.geometry.getAttribute('position')) found = o;
           });
         } catch (e) {}
-        if (found) resolve(found); else reject(new Error('返回的文件里没有网格'));
+        if (!found) { reject(new Error('返回的文件里没有网格')); return; }
+        resolve({ geo: found.geometry, matrix: found.matrixWorld });
       }, function (err) { reject(new Error('解析返回的 GLB 失败：' + String((err && err.message) || err))); });
     });
   }
@@ -2332,7 +2489,7 @@
       uvAiSetMsg('正在取回并解析…');
       setStatus('AI 生成 UV：取回结果…');
       var buf = await tripoUvPullBytes(r.url);
-      var geo = await uvAiGeometryFromGlb(buf);
+      var got = await uvAiMeshFromGlb(buf);
 
       /* 结果按纹理生成同样的路子入库：先落资产库，需要新对象时才从库里追加。
        * 入库失败不阻断主流程 —— 写回当前网格只需要内存里的字节。 */
@@ -2353,7 +2510,7 @@
       var savedId = (saved && saved.ok && saved.asset && saved.asset.id) ? saved.asset.id : '';
       var secs = Math.round((Date.now() - t0) / 1000) + 's';
 
-      var res = uvAiMapUvs(geo, mesh);
+      var res = uvAiMapUvs(got, mesh);
       if (res.ok) {
         /* 写回当前网格：一次可撤销的编辑。UV 只影响贴图映射，不动顶点与拓扑。 */
         var okEdit = docEdit('AI 展开 UV（Tripo）', function () {
@@ -2376,7 +2533,11 @@
 
       /* 拓扑不同 → 不硬写，改成「作为新对象导入」，把原因写清楚。
        * 与既有的「Tripo 智能 UV（上传模型）」完全同一条路：从库里 appendAsset。 */
-      uvAiSetMsg(res.why + '，改为作为新对象导入');
+      /* 把诊断写进提示与状态行：下次再出问题，用户直接念出这行就能定位 */
+      var dg = res.diag || {};
+      var dgTxt = 'Tripo ' + (dg.tripoTris || '?') + ' 面 / 原网格 ' + (dg.meshTris || '?') + ' 面' +
+        (dg.tripoDiag ? '，对角线 ' + dg.tripoDiag + ' vs ' + dg.meshDiag : '');
+      uvAiSetMsg(res.why + '，改为作为新对象导入（' + dgTxt + '）');
       setStatus('AI 生成 UV：' + res.why + '，改为导入为新对象…');
       if (savedId && typeof appendAsset === 'function') {
         await appendAsset(savedId, { levelName: baseName + ' · UV' });

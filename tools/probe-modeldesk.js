@@ -9529,15 +9529,20 @@ Connections:  {
     const vertsBefore = mesh.positions.length / 3;
     const utilBefore = document.getElementById('mdUvMapPct').textContent.trim();
 
-    /* 用当前网格自己的三角形造「Tripo 返回值」：拓扑完全一致、UV 全部压到 0.02 */
+    /* 用当前网格自己的三角形造「Tripo 返回值」：拓扑一致，但**故意做三件 Tripo 会做的事** ——
+     * 居中 + 缩小（K/偏移）、顶点顺序打乱（旋转起始角）、float32 往返。
+     * 精确比坐标的旧实现对这三样全灭；容差 + 包围盒归一化必须照样对上。 */
+    const K = 0.37, OX = 12.5, OY = -3.25, OZ = 7.75;
     const off = mesh.faceOffsets, fi = mesh.faceIndices, P = mesh.positions;
     const pos = [], uv = [];
     for (let f = 0; f < off.length - 1; f++) {
       const a0 = off[f] | 0, b0 = off[f + 1] | 0;
       for (let c = a0 + 1; c + 1 < b0; c++) {
-        for (const ci of [a0, c, c + 1]) {
+        /* 绕序轮转：同一个三角从不同顶点起笔，容差匹配要能在 6 种对应里挑对 */
+        const cs = [c, c + 1, a0];
+        for (const ci of cs) {
           const vi = fi[ci];
-          pos.push(P[vi * 3], P[vi * 3 + 1], P[vi * 3 + 2]);
+          pos.push(P[vi * 3] * K + OX, P[vi * 3 + 1] * K + OY, P[vi * 3 + 2] * K + OZ);
           uv.push(0.02, 0.02);
         }
       }
@@ -9655,6 +9660,110 @@ Connections:  {
     '结果按纹理生成的方式入库：assetPut（kind=model / source=tripo-smart-uv / 名字带 _UV.glb），状态行提到模型库',
     JSON.stringify(uvSave || {}));
 
+  /* 11.23d 同一个按钮，但 Tripo 把模型重新网格化了 —— 必须**不动原 UV**，
+   * 改为导入新对象，并把「面数对不上」这件事念出来（否则用户永远不知道为什么）。 */
+  const uvAiRemesh = await page.evaluate(async () => {
+    const sleep = ms => new Promise(r => setTimeout(r, ms));
+    const API = window.modelDesk;
+    const THREE = window.THREE;
+    const out = {};
+    const mb = document.querySelector('.md-pdock-b[data-md-page="material"]');
+    if (mb) mb.click();
+    await sleep(520);
+
+    /* 记住「原对象」是谁：回退路径会导入新对象并切过去，
+     * 之后再读 __debug().mesh 拿到的是**新对象**，比 UV 就比错了。 */
+    const S = window.SeedModel.Scene;
+    const doc = API.getDocument();
+    const origNode = API.__debug().node || (doc.nodes || []).find(n => n.id === API.getState().activeNodeId);
+    const origId = origNode && origNode.id;
+    const meshOf = () => {
+      try { return S.getMesh(doc, { meshRef: origNode.meshRef, type: 'mesh' }); } catch (e) { return null; }
+    };
+    const uvSnapshot = () => {
+      const m = meshOf();
+      return m ? Array.from(m.uvs).slice(0, 240).map(v => Math.round(v * 1e4)).join(',') : '';
+    };
+    const mesh = API.__debug().mesh;
+    const uvBefore = uvSnapshot();
+    const vertsBefore = mesh.positions.length / 3;
+    const utilBefore = document.getElementById('mdUvMapPct').textContent.trim();
+    const nodesBefore = API.getDocument().nodes.filter(n => n.type === 'mesh').length;
+
+    /* 模拟 Tripo 重新网格化：每个角各缩不同比例 —— 三角形状真的变了。
+     * 不用「只留一半三角」那种写法：面数少的对象（全量跑到这里时只有 1 个三角）
+     * 上它等于没动手，测试就会假通过。 */
+    const off = mesh.faceOffsets, fi = mesh.faceIndices, P = mesh.positions;
+    const pos = [], uv = [];
+    for (let f = 0; f < off.length - 1; f++) {
+      const a0 = off[f] | 0, b0 = off[f + 1] | 0;
+      for (let c = a0 + 1; c + 1 < b0; c++) {
+        const cs = [c, c + 1, a0];
+        for (let j = 0; j < 3; j++) {
+          const vi = fi[cs[j]];
+          const q = 1 + 0.35 * (j + 1);
+          pos.push(P[vi * 3] * q, P[vi * 3 + 1] * q, P[vi * 3 + 2] * q);
+          uv.push(0.5, 0.5);
+        }
+      }
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+    const root = new THREE.Group();
+    root.add(new THREE.Mesh(geo, new THREE.MeshStandardMaterial()));
+    const glb = await new Promise((res2, rej) => new THREE.GLTFExporter().parse(root, res2, rej, { binary: true }));
+    const url = await new Promise(res2 => {
+      const fr = new FileReader();
+      fr.onload = () => res2(fr.result);
+      fr.readAsDataURL(new Blob([glb], { type: 'model/gltf-binary' }));
+    });
+
+    const savedFn = window.wfTripoWebUv;
+    const savedDesk = window.openagiDesktop;
+    window.openagiDesktop = Object.assign({}, savedDesk || {}, {
+      assetPut: async o => ({ ok: true, asset: { id: 'uv-asset-2', name: o.name } }),
+      assetRead: async () => ({ ok: true, dataURL: url }),
+      assetList: async () => ({ ok: true, assets: [] }),
+      assetThumb: async () => ({ ok: false })
+    });
+    window.wfTripoWebUv = async () => ({ url: url, file: 'x.glb', size: glb.byteLength });
+
+    const btn = document.getElementById('mdUvAiBtn');
+    btn.click();
+    for (let i = 0; i < 50; i++) {
+      await sleep(180);
+      if (!document.getElementById('mdUvAiBtn').disabled && (document.getElementById('mdUvAiMsg').textContent || '').trim()) break;
+    }
+    await sleep(600);
+
+    const m2 = meshOf();
+    out.origId = origId;
+    out.uvSame = uvSnapshot() === uvBefore;
+    out.vertsKept = !!m2 && (m2.positions.length / 3) === vertsBefore;
+    out.newNodeAppeared = API.getDocument().nodes.filter(n => n.type === 'mesh').length > nodesBefore;
+    out.activeSwitched = API.getState().activeNodeId !== origId;
+    out.msg = document.getElementById('mdUvAiMsg').textContent.trim();
+    out.status = (document.getElementById('mdStatus') || {}).textContent || '';
+    out.nodesBefore = nodesBefore;
+    out.nodesAfter = API.getDocument().nodes.filter(n => n.type === 'mesh').length;
+    window.wfTripoWebUv = savedFn;
+    window.openagiDesktop = savedDesk;
+    return out;
+  });
+  /* 比的是「原对象」的 UV：回退会导入新对象并切过去，拿激活网格比会误判成「UV 变了」 */
+  check(uvAiRemesh.uvSame && uvAiRemesh.vertsKept && uvAiRemesh.newNodeAppeared,
+    'Tripo 重新网格化时不硬写：原对象的 UV 与顶点数纹丝不动，改为新增一个对象（半对半错比不动更糟）',
+    JSON.stringify({
+      uvSame: uvAiRemesh.uvSame, verts: uvAiRemesh.vertsKept,
+      newNode: uvAiRemesh.newNodeAppeared, activeSwitched: uvAiRemesh.activeSwitched
+    }));
+  /* 诊断必须念出来：没有面数就没法判断是「拓扑变了」还是「我们算错了」 */
+  const rmTxt = String(uvAiRemesh.msg || '') + ' | ' + String(uvAiRemesh.status || '');
+  check(/Tripo 返回\s*\d+\s*面/.test(rmTxt) && /原网格\s*\d+\s*面/.test(rmTxt) &&
+    /新对象|失败/.test(rmTxt),
+    '失败时把「Tripo 返回几面 / 原网格几面」写进提示与状态行，并说明改走新对象',
+    JSON.stringify({ msg: uvAiRemesh.msg, status: String(uvAiRemesh.status).slice(0, 120) }));
   check(errors.length === 0, '打开与操作期间无 pageerror', errors.slice(0, 3).join(' | '));
 
   await browser.close();
