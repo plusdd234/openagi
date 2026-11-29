@@ -5931,3 +5931,70 @@ label.md-pb-tbtn:focus-visible { outline: 1px solid #b9d6f2; outline-offset: 1px
 /* 关卡卡片上的「删除」：比「置于 / 打开」轻一档，不抢主按钮，但悬停要变红 */
 .md-cb-btn.del { color: #8a4040; }
 .md-cb-btn.del:hover { background: #fdf1f0; border-color: #e8b0ab; color: #b02015; }
+
+/* ============================================================
+ * §30 材质页 · UV 布局总览（智能 UV）
+ *
+ * 材质槽下面嵌一张深色卡片：白线 UV 全貌 + 利用率 + 导出。
+ * 深色是有意的 —— 细节面板是浅色，UV 线框在浅底上几乎看不见
+ * （常规 DCC 的 UV 视图也都是深底）。
+ * ============================================================ */
+.md-app .md-uvmap {
+  display: grid; gap: 7px;
+  padding: 8px; border-radius: 6px;
+  background: #232327;
+  border: 1px solid #303035;
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.04);
+}
+.md-app .md-uvmap-h {
+  display: flex; align-items: center; gap: 6px;
+  font-size: 10px; color: #d7dade; line-height: 1;
+}
+.md-app .md-uvmap-h > i {
+  flex: 0 0 auto; width: 11px; height: 11px; border-radius: 2px;
+  background: linear-gradient(135deg, #4b4b53, #2a2a2f);
+  box-shadow: inset 0 0 0 1px rgba(255,255,255,.20);
+}
+.md-app .md-uvmap-h > em {
+  margin-left: auto; font-style: normal; font-size: 9px; color: #7b818a;
+}
+.md-app .md-uvmap-util {
+  display: flex; align-items: center; gap: 7px;
+  font-size: 10px; color: #9aa0a8; line-height: 1;
+}
+.md-app .md-uvmap-bar {
+  flex: 1 1 auto; min-width: 24px; height: 7px; border-radius: 4px;
+  background: #35353b; overflow: hidden;
+  box-shadow: inset 0 0 0 1px rgba(255,255,255,.06);
+}
+.md-app .md-uvmap-bar > i {
+  display: block; height: 100%; width: 0; border-radius: 4px;
+  background: linear-gradient(90deg, #6c7480, #a3acb6);
+  transition: width .22s ease;
+}
+.md-app .md-uvmap-util > b {
+  flex: 0 0 auto; min-width: 40px; text-align: right;
+  font-size: 10.5px; font-weight: 600; color: #e8ebee;
+  font-variant-numeric: tabular-nums;
+}
+.md-app .md-uvmap-dl {
+  flex: 0 0 auto; width: 20px; height: 20px; padding: 0;
+  display: grid; place-items: center;
+  border: 1px solid #3e3e46; border-radius: 50%;
+  background: #2d2d33; color: #b9c0c8; cursor: pointer;
+  transition: background .13s, color .13s, border-color .13s;
+}
+.md-app .md-uvmap-dl:hover { background: #3b3b44; color: #fff; border-color: #56565f; }
+.md-app .md-uvmap-dl svg { width: 11px; height: 11px; display: block; }
+.md-app .md-uvmap-cv {
+  position: relative; border-radius: 4px; overflow: hidden;
+  background: #1b1b1e; line-height: 0;
+}
+.md-app .md-uvmap-cv > canvas {
+  display: block; width: 100%; height: auto; aspect-ratio: 1 / 1;
+}
+.md-app .md-uvmap-empty {
+  position: absolute; inset: 0; display: grid; place-items: center;
+  font-size: 10px; color: #6f7680; line-height: 1.5; text-align: center;
+  padding: 0 10px;
+}

@@ -29,7 +29,7 @@ const info = (name, extra) => console.log(' ·· ' + name + (extra ? ' · ' + ex
 const GROUPS = {
   all: null,
   bone: ['1', '12.5', '12.6', '12.6b'],
-  uv: ['1', '11.5#2', '11.6#2', '11.9#2', '11.9c'],
+  uv: ['1', '11.5#2', '11.6#2', '11.9#2', '11.9c', '11.23b'],
   view: ['1', '2', '2.5', '2.6', '4', '4b', '5', '6', '7', '7.2', '7.2b', '7.2c', '7.3', '7.3b', '7.4', '7.5'],
   /* 内容浏览器：库列表 / 置于 / 打开 + 关卡改名（11.9d 依赖 11.9 造的那份资产 mock） */
   dock: ['1', '11.9', '11.9d', '11.9e', '11.9f'],
@@ -9359,6 +9359,151 @@ Connections:  {
     }));
   check(/批量独立重排/.test(uvBatch.status) && /\d+\s*\/\s*\d+/.test(uvBatch.status),
     '批量结束后状态行报告「N / M 个组件已脱离原贴图」', JSON.stringify({ status: uvBatch.status })); }
+  if (want('11.23b')) { /* 11.23b 材质页 · UV 布局总览：材质槽下面那张深色「智能 UV」图 */
+  const uvMapCard = await page.evaluate(async () => {
+    const sleep = ms => new Promise(r => setTimeout(r, ms));
+    const API = window.modelDesk;
+    /* 全量跑到这里时，前面的段落可能把右侧整列折起来了（工作区预设 / 命令）。
+     * 折起来时里面所有元素的 clientWidth 都是 0 —— 先展开再量，否则量到的是
+     * 「画布宽 0」，而不是「样式不对」。 */
+    const rightEl = document.querySelector('.md-right');
+    if (rightEl && rightEl.hidden) {
+      const wm = document.querySelector('[data-md-menu="\u7a97\u53e3"]');
+      if (wm) {
+        wm.click();
+        await sleep(160);
+        const dp = [...document.querySelectorAll('.md-drop')]
+          .filter(x => !x.hidden && !x.classList.contains('md-pop'))[0];
+        const it = dp && [...dp.querySelectorAll('.md-mi')].find(x => x.dataset.mdcmd === 'panel:right');
+        if (it) it.click();
+        await sleep(380);
+      }
+    }
+    if (!API.getState().showProps) document.getElementById('mdPropsToggle').click();
+    await sleep(320);
+    const mb = document.querySelector('.md-pdock-b[data-md-page="material"]');
+    if (mb) mb.click();
+    await sleep(620);
+    const pane = document.querySelector('[data-md-page-pane="material"]');
+    const secs = [...pane.querySelectorAll('.md-sec')];
+    const titles = secs.map(s => (s.querySelector('.md-h2') || {}).textContent || '');
+    const idxSlots = titles.indexOf('材质槽');
+    const idxUvMap = titles.indexOf('UV 布局');
+    const card = pane.querySelector('.md-uvmap');
+    const cv = pane.querySelector('#mdUvMapCanvas');
+    const pct = pane.querySelector('#mdUvMapPct');
+    const bar = pane.querySelector('#mdUvMapBar');
+    const meta = pane.querySelector('#mdUvMapMeta');
+    const empty = pane.querySelector('#mdUvMapEmpty');
+    const dl = pane.querySelector('[data-md-act="uvmap-save"]');
+    const out = {
+      titles, idxSlots, idxUvMap,
+      adjacent: idxUvMap === idxSlots + 1,
+      cardBg: card ? getComputedStyle(card).backgroundColor : '',
+      canvasCss: cv ? Math.round(cv.getBoundingClientRect().width) : 0,
+      canvasPx: cv ? cv.width : 0,
+      hasDl: !!dl,
+      hasEmptyEl: !!empty,
+      emptyHidden: empty ? empty.hidden : null
+    };
+    if (cv && cv.width > 8) {
+      const g = cv.getContext('2d');
+      const d = g.getImageData(0, 0, cv.width, cv.height).data;
+      let white = 0, dark = 0, bg = 0;
+      for (let i = 0; i < d.length; i += 4) {
+        const R = d[i], G = d[i + 1], B = d[i + 2];
+        if (R > 140 && G > 140 && B > 140) white++;
+        else if (R < 40 && G < 40 && B < 40) dark++;
+        else bg++;
+      }
+      out.px = { w: cv.width, white, dark, bg, total: cv.width * cv.height };
+    }
+    out.pct = pct ? pct.textContent.trim() : '';
+    out.barW = bar ? bar.style.width : '';
+    out.meta = meta ? meta.textContent : '';
+    /* 独立重算利用率：同样的像素法，换一张干净 canvas，用来验读数没瞎写 */
+    let recomputed = null;
+    try {
+      const mesh = API.__debug().mesh;
+      const N = 192;
+      const c2 = document.createElement('canvas');
+      c2.width = c2.height = N;
+      const g2 = c2.getContext('2d');
+      g2.fillStyle = '#fff';
+      const off = mesh.faceOffsets, uv = mesh.uvs;
+      for (let f = 0; f < off.length - 1; f++) {
+        const a = off[f] | 0, b = off[f + 1] | 0;
+        if (b - a < 3) continue;
+        g2.beginPath();
+        for (let k = a; k < b; k++) {
+          const x = (uv[k * 2] || 0) * N, y = (1 - (uv[k * 2 + 1] || 0)) * N;
+          if (k === a) g2.moveTo(x, y); else g2.lineTo(x, y);
+        }
+        g2.closePath(); g2.fill();
+      }
+      const dd = g2.getImageData(0, 0, N, N).data;
+      let hit = 0;
+      for (let i = 3; i < dd.length; i += 4) if (dd[i] > 8) hit++;
+      recomputed = Math.round(hit / (N * N) * 1000) / 10;
+    } catch (e) { recomputed = 'ERR:' + String(e && e.message); }
+    out.recomputed = recomputed;
+    /* 导出：拦下 Model3D.saveDataURL，确认真的把这张 PNG 交出去了 */
+    window.__uvMapSaved = null;
+    const M3 = window.Model3D;
+    const orig = M3 && M3.saveDataURL;
+    if (M3) {
+      M3.saveDataURL = (nm, url) => {
+        window.__uvMapSaved = {
+          name: nm, len: (url || '').length,
+          isPng: String(url).indexOf('data:image/png') === 0
+        };
+      };
+    }
+    if (dl) dl.click();
+    await sleep(320);
+    if (M3 && orig) M3.saveDataURL = orig;
+    out.saved = window.__uvMapSaved;
+    return out;
+  });
+  check(uvMapCard.adjacent && uvMapCard.idxSlots >= 0 && uvMapCard.idxUvMap === uvMapCard.idxSlots + 1,
+    '材质页里「UV 布局」紧跟在「材质槽」之后（用户说的「材质槽下方」）',
+    JSON.stringify({ titles: uvMapCard.titles }));
+  /* 宽度两种口径都认：面板可见时量 CSS 宽（真的铺满），不可见时退到内部像素
+   * （uvMapDraw 有 260 的兜底，说明「画过了」而不是「画布是 0」）。 */
+  check(/^rgb\(3[0-9], 3[0-9], 3[0-9]\)$/.test(uvMapCard.cardBg) &&
+    (uvMapCard.canvasCss > 120 || uvMapCard.canvasPx >= 120),
+    'UV 卡片是深色底（浅色面板里 UV 线框几乎看不见），画布按面板宽度铺满',
+    JSON.stringify({ bg: uvMapCard.cardBg, w: uvMapCard.canvasCss, px: uvMapCard.canvasPx }));
+  const px = uvMapCard.px || {};
+  /* 三种像素都得有：白线（岛边 + 网格）、岛内深填充、背景底。
+   * 背景占比不放太高 —— UV 铺满 0-1 时只剩 2% 的内边距，立方体盒式展开就是这种。 */
+  check(px.white > 200 && px.dark > px.total * 0.3 && px.bg > px.total * 0.01 &&
+    uvMapCard.hasDl && uvMapCard.hasEmptyEl && uvMapCard.emptyHidden === true,
+    '画布真的画出了 UV：白线 + 岛内填充 + 背景底三种像素都在，导出按钮与空态元素也齐',
+    JSON.stringify({
+      w: px.w, white: px.white, dark: px.dark, bg: px.bg,
+      ratio: px.total ? {
+        white: +(px.white / px.total * 100).toFixed(1),
+        dark: +(px.dark / px.total * 100).toFixed(1),
+        bg: +(px.bg / px.total * 100).toFixed(1)
+      } : null
+    }));
+  /* 读数与独立重算对齐：比数值不比字符串 —— 一个是 toFixed(1)，一个是原始整数 */
+  const pctNum = parseFloat(String(uvMapCard.pct).replace('%', ''));
+  const barNum = parseFloat(String(uvMapCard.barW).replace('%', ''));
+  check(/^\d+(\.\d)?%$/.test(uvMapCard.pct) &&
+    Math.abs(pctNum - Number(uvMapCard.recomputed)) < 0.15 &&
+    Math.abs(barNum - pctNum) < 0.15 && /^\d+ 面$/.test(uvMapCard.meta),
+    '利用率读数与独立重算一致，进度条宽度跟着它走，右上角报面数',
+    JSON.stringify({
+      pct: uvMapCard.pct, recomputed: uvMapCard.recomputed,
+      bar: uvMapCard.barW, meta: uvMapCard.meta
+    }));
+  check(uvMapCard.saved && uvMapCard.saved.isPng && uvMapCard.saved.len > 2000 &&
+    /UV布局/.test(uvMapCard.saved.name || ''),
+    '点导出按钮交出的是这张图的 PNG（文件名带 _UV布局）',
+    JSON.stringify(uvMapCard.saved || {}));  }
+
   check(errors.length === 0, '打开与操作期间无 pageerror', errors.slice(0, 3).join(' | '));
 
   await browser.close();

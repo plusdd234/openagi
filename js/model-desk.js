@@ -2177,6 +2177,172 @@
     return 0;
   }
 
+
+  /* ---------------- 材质页：UV 布局总览 ----------------
+   * 参考常规 DCC 的「智能 UV」面板：一张深底白线的 UV 全貌 + 利用率读数 + 导出按钮。
+   * 只读：不改 UV、不进历史、不参与拾取。画法跟 UV 编辑器同口径（面 → UV 多边形），
+   * 但这里不做位图缓存、不做交互，一次画完即可。 */
+  function uvMapSectionHtml() {
+    return '<div class="md-sec">' +
+      '<div class="md-h2">UV 布局</div>' +
+      '<div class="md-sec-b">' +
+      '<div class="md-uvmap">' +
+        '<div class="md-uvmap-h"><i></i><span>智能 UV</span><em id="mdUvMapMeta"></em></div>' +
+        '<div class="md-uvmap-util">' +
+          '<span>UV 利用率</span>' +
+          '<div class="md-uvmap-bar"><i id="mdUvMapBar" style="width:0%"></i></div>' +
+          '<b id="mdUvMapPct">\u2014</b>' +
+          '<button type="button" class="md-uvmap-dl" data-md-act="uvmap-save" title="把这张 UV 布局图导出为 PNG">' +
+            '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" ' +
+            'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+            '<path d="M8 2v8M4.8 7.2 8 10.4l3.2-3.2M2.8 13h10.4"/></svg>' +
+          '</button>' +
+        '</div>' +
+        '<div class="md-uvmap-cv"><canvas id="mdUvMapCanvas"></canvas>' +
+          '<div class="md-uvmap-empty" id="mdUvMapEmpty" hidden>这个对象还没有 UV</div>' +
+        '</div>' +
+      '</div>' +
+      '<div class="md-note">岛的形状与留白一眼可见；利用率 = 被 UV 覆盖的贴图面积占比（重叠只算一次）。</div>' +
+      '</div></div>';
+  }
+
+  /* 当前对象的 UV 网格：跟 UV 编辑器取同一份（st.mesh）。
+   * 只用 hasUV 检查，绝不调 ensure —— 一个「看一眼」的面板不该顺手改写网格数据。 */
+  function uvMapMesh() {
+    var m = st.mesh;
+    if (!m || !global.SeedUV) return null;
+    try { if (!global.SeedUV.hasUV(m)) return null; } catch (e) { return null; }
+    return m;
+  }
+
+  /* 利用率：把岛铺到一张 N×N 的离屏图上，数被覆盖的像素。
+   * 用像素而不是解析求面积 —— 岛之间有重叠时，只有像素法给出的是「实际占用」。 */
+  function uvMapUtil(mesh, N) {
+    var cv = document.createElement('canvas');
+    cv.width = cv.height = N;
+    var g = cv.getContext('2d');
+    g.fillStyle = '#fff';
+    var off = mesh.faceOffsets, uv = mesh.uvs, n = (off.length - 1) | 0;
+    for (var f = 0; f < n; f++) {
+      var a = off[f] | 0, b = off[f + 1] | 0;
+      if (b - a < 3) continue;
+      g.beginPath();
+      for (var k = a; k < b; k++) {
+        var x = (uv[k * 2] || 0) * N, y = (1 - (uv[k * 2 + 1] || 0)) * N;
+        if (k === a) g.moveTo(x, y); else g.lineTo(x, y);
+      }
+      g.closePath();
+      g.fill();
+    }
+    var data;
+    try { data = g.getImageData(0, 0, N, N).data; } catch (e) { return -1; }
+    var hit = 0;
+    for (var i = 3; i < data.length; i += 4) if (data[i] > 8) hit++;
+    return hit / (N * N);
+  }
+
+  /* 面板宽度会随右栏拖拽变化：canvas 是 aspect-ratio 1/1 的，宽度一变就得重画。
+   * 用 rAF 节流 —— 拖拽时 ResizeObserver 每帧都可能触发，重画一次够用。 */
+  var uvMapRO = null, uvMapRAF = 0;
+  function uvMapWatch(cv) {
+    if (!cv || typeof global.ResizeObserver !== 'function') return;
+    if (uvMapRO) return;
+    uvMapRO = new global.ResizeObserver(function () {
+      if (uvMapRAF) return;
+      uvMapRAF = global.requestAnimationFrame(function () {
+        uvMapRAF = 0;
+        uvMapDraw();
+      });
+    });
+    uvMapRO.observe(cv);
+  }
+
+  function uvMapDraw() {
+    var cv = $('mdUvMapCanvas');
+    if (!cv) return;
+    var empty = $('mdUvMapEmpty');
+    var meta = $('mdUvMapMeta');
+    var pct = $('mdUvMapPct');
+    var bar = $('mdUvMapBar');
+    var mesh = uvMapMesh();
+    if (!mesh) {
+      if (empty) empty.hidden = false;
+      cv.style.display = 'none';
+      if (meta) meta.textContent = '';
+      if (pct) pct.textContent = '\u2014';
+      if (bar) bar.style.width = '0%';
+      return;
+    }
+    if (empty) empty.hidden = true;
+    cv.style.display = '';
+    var off = mesh.faceOffsets, uv = mesh.uvs;
+    var nFaces = Math.max(0, (off.length - 1) | 0);
+
+    uvMapWatch(cv);
+    var dpr = Math.min(2, global.devicePixelRatio || 1);
+    var cssW = Math.round(cv.clientWidth || (cv.parentNode ? cv.parentNode.clientWidth : 0) || 260);
+    if (cssW < 40) cssW = 260;
+    var px = Math.max(64, Math.round(cssW * dpr));
+    if (cv.width !== px || cv.height !== px) { cv.width = px; cv.height = px; }
+    var g = cv.getContext('2d');
+    g.setTransform(1, 0, 0, 1, 0, 0);
+    g.fillStyle = '#1b1b1e';
+    g.fillRect(0, 0, px, px);
+
+    /* 0-1 映射：UV 原点在左下、canvas 在左上，v 要翻过来。
+     * 留 2% 内边距，贴边的岛线不会被画布边缘切掉半根。 */
+    var pad = Math.round(px * 0.022);
+    var S = px - pad * 2;
+    /* 线宽按 CSS 像素定、再乘 dpr：直接用内部像素当基数的话，
+     * devicePixelRatio = 2 时线上屏只剩零点几 CSS 像素，抗锯齿一摊就看不见了。 */
+    g.lineWidth = Math.max(0.85, cssW / 520) * dpr;
+    g.fillStyle = '#101013';
+    g.strokeStyle = 'rgba(255,255,255,.88)';
+    g.lineJoin = 'round';
+    for (var f = 0; f < nFaces; f++) {
+      var a = off[f] | 0, b = off[f + 1] | 0;
+      if (b - a < 3) continue;
+      g.beginPath();
+      for (var k = a; k < b; k++) {
+        var x = pad + (uv[k * 2] || 0) * S;
+        var y = pad + (1 - (uv[k * 2 + 1] || 0)) * S;
+        if (k === a) g.moveTo(x, y); else g.lineTo(x, y);
+      }
+      g.closePath();
+      g.fill();
+      g.stroke();
+    }
+    g.strokeStyle = 'rgba(255,255,255,.20)';
+    g.lineWidth = 1;
+    g.strokeRect(pad + 0.5, pad + 0.5, S - 1, S - 1);
+
+    if (meta) meta.textContent = nFaces + ' 面';
+    var N = nFaces > 20000 ? 96 : (nFaces > 6000 ? 128 : 192);
+    var u = uvMapUtil(mesh, N);
+    var v = u < 0 ? 0 : Math.round(u * 1000) / 10;
+    if (pct) pct.textContent = u < 0 ? '\u2014' : (v.toFixed(1) + '%');
+    if (bar) bar.style.width = (u < 0 ? 0 : Math.max(1.5, v)) + '%';
+  }
+
+  /* 导出：直接存这张 canvas 的 PNG（跟屏幕上看到的一致，含深底与白线）。 */
+  function uvMapSave() {
+    var cv = $('mdUvMapCanvas');
+    if (!cv || !uvMapMesh()) { setStatus('没有可导出的 UV 图', true); return false; }
+    var name = ((st.node && st.node.name) || 'model') + '_UV布局';
+    var url = cv.toDataURL('image/png');
+    if (global.Model3D && typeof global.Model3D.saveDataURL === 'function') {
+      global.Model3D.saveDataURL(name + '.png', url);
+      setStatus('UV 布局已导出：' + name + '.png');
+      return true;
+    }
+    var a = document.createElement('a');
+    a.href = url; a.download = name + '.png';
+    document.body.appendChild(a); a.click();
+    document.body.removeChild(a);
+    setStatus('已下载 UV 布局 PNG');
+    return true;
+  }
+
   function slotHtml() {
     var mats = (st.doc && st.doc.materials) || {};
     var names = mats.slotNames || [];
@@ -2457,6 +2623,8 @@
         '<button type="button" class="md-wide" data-md-act="tex">在 3D 查看器里设置贴图</button>',
         '</div>',
         '</div>',
+        /* UV 布局总览：紧接材质槽，一眼看清这张贴图被铺成什么样（利用率 / 岛形状 / 留白） */
+        uvMapSectionHtml(),
         aiTexSectionHtml(),
         '<div class="md-sec">',
         '<div class="md-h2">UV</div>',
@@ -2509,6 +2677,9 @@
       requestRender(0);
     }
     if (pick === 'render') mountRenderView();
+    /* UV 布局图要等 pane 可见才量得到宽度：切到材质页时画一次，
+     * 其它页不画（隐藏容器里 clientWidth = 0，画出来是空白）。 */
+    if (pick === 'material') uvMapDraw();
   }
 
   /* 卡槽按钮只做显隐与选中态：component / render / rig / weight 跟对象能力走，其余常驻 */
@@ -11843,6 +12014,7 @@
       case 'slot-add': slotAdd(); break;
       case 'slot-del': slotDelete(Number(t.dataset.mdSlot) || 0); break;
       case 'slot-assign': slotAssignFaces(Number(t.dataset.mdSlot) || 0); break;
+      case 'uvmap-save': uvMapSave(); break;
       case 'ai-tex-gen': doGenMaterial(); break;
       case 'ai-tex-clear': aiTexClear(); break;
       case 'tripo-uv-pick': pickTripoUvFile(); break;
