@@ -2282,6 +2282,25 @@
     }
   }
 
+  /* 取回结果字节。走与纹理生成同一个中转（apiFetch → relay），
+   * 失败再退回直连 —— 助手在 127.0.0.1:8790 是另一个源，浏览器策略一变就只剩中转可走。 */
+  async function tripoUvPullBytes(url) {
+    var res = null, firstErr = null;
+    try {
+      res = await fetch(url);
+      if (!res.ok) { firstErr = new Error('HTTP ' + res.status); res = null; }
+    } catch (e) { firstErr = e; res = null; }
+    if (!res) {
+      try {
+        res = await apiFetch(url, { method: 'GET' }, 120000);
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+      } catch (e2) {
+        throw new Error('下载 VA 结果失败：' + String((e2 && e2.message) || (firstErr && firstErr.message) || e2));
+      }
+    }
+    return await res.arrayBuffer();
+  }
+
   async function uvAiUnwrap() {
     var s = uvAiState();
     if (s.busy) return false;
@@ -2290,8 +2309,15 @@
       setStatus('Tripo 助手未加载：请在桌面端点「打开登录页」并进入工作台', true);
       return false;
     }
+    /* 和纹理生成一样先确认能接结果：没有资产库就不用往下走，
+     * 免得白等两三分钟才发现存不进去。 */
+    var d = deskApi();
+    if (!d || typeof d.assetPut !== 'function') { setStatus('当前环境没有资产库，无法接收结果', true); return false; }
     var mesh = st.mesh, node = st.node;
     var baseName = String(node.name || 'model');
+    var t0 = Date.now();
+    /* 视口里给「这一个对象」挂纹理生成中的条带：与纹理生成同一套反馈 */
+    try { tripoBusyFx(true, node.id); } catch (eFx) {}
     s.busy = true;
     uvAiSetMsg('正在导出当前对象…');
     setStatus('AI 生成 UV：导出「' + baseName + '」…');
@@ -2305,10 +2331,27 @@
       if (!r || !r.url) throw new Error('Tripo 返回里没有文件地址');
       uvAiSetMsg('正在取回并解析…');
       setStatus('AI 生成 UV：取回结果…');
-      var resp = await fetch(r.url);
-      if (!resp.ok) throw new Error('下载结果失败 HTTP ' + resp.status);
-      var buf = await resp.arrayBuffer();
+      var buf = await tripoUvPullBytes(r.url);
       var geo = await uvAiGeometryFromGlb(buf);
+
+      /* 结果按纹理生成同样的路子入库：先落资产库，需要新对象时才从库里追加。
+       * 入库失败不阻断主流程 —— 写回当前网格只需要内存里的字节。 */
+      var outUrl = '';
+      var saved = null;
+      try {
+        outUrl = await new Promise(function (resolve, reject) {
+          var fr = new FileReader();
+          fr.onload = function () { resolve(String(fr.result || '')); };
+          fr.onerror = function () { reject(new Error('转换结果失败')); };
+          fr.readAsDataURL(new Blob([new Uint8Array(buf)], { type: 'model/gltf-binary' }));
+        });
+        saved = await d.assetPut({
+          kind: 'model', ext: 'glb', name: baseName + '_UV.glb', data: outUrl,
+          source: 'tripo-smart-uv'
+        });
+      } catch (eSave) { saved = null; }
+      var savedId = (saved && saved.ok && saved.asset && saved.asset.id) ? saved.asset.id : '';
+      var secs = Math.round((Date.now() - t0) / 1000) + 's';
 
       var res = uvAiMapUvs(geo, mesh);
       if (res.ok) {
@@ -2322,21 +2365,31 @@
         if (!okEdit) throw new Error('写入 UV 失败');
         if (st.uv) { st.uv.faceCache = null; st.uv.ghostCache = null; }
         paintParams();
+        if (savedId) paintDock();
         requestRender(0);
-        uvAiSetMsg('已写回当前对象（' + res.tris + ' 个三角）');
-        setStatus('AI 生成 UV 完成：「' + baseName + '」已换成 Tripo 展开的 UV（Ctrl+Z 可撤销）');
+        uvAiSetMsg('已写回当前对象（' + res.tris + ' 个三角）· ' + secs +
+          (savedId ? '，结果也存进模型库' : '（未入库：资产库不可写）'));
+        setStatus('AI 生成 UV 完成：「' + baseName + '」已换成 Tripo 展开的 UV · ' + secs +
+          (savedId ? '，模型库里有「' + baseName + '_UV」可随时置于' : '') + '（Ctrl+Z 可撤销）');
         return true;
       }
 
-      /* 拓扑不同 → 不硬写，改成「作为新对象导入」，把原因写清楚 */
+      /* 拓扑不同 → 不硬写，改成「作为新对象导入」，把原因写清楚。
+       * 与既有的「Tripo 智能 UV（上传模型）」完全同一条路：从库里 appendAsset。 */
       uvAiSetMsg(res.why + '，改为作为新对象导入');
       setStatus('AI 生成 UV：' + res.why + '，改为导入为新对象…');
+      if (savedId && typeof appendAsset === 'function') {
+        await appendAsset(savedId, { levelName: baseName + ' · UV' });
+        uvAiSetMsg('已作为新对象导入：' + baseName + '_UV · ' + secs);
+        setStatus('AI 生成 UV：' + res.why + '，已作为新对象「' + baseName + '_UV」导入 · ' + secs);
+        return true;
+      }
       var file = null;
-      try { file = new File([buf], baseName + '_AI_UV.glb', { type: 'model/gltf-binary' }); } catch (e) { file = null; }
+      try { file = new File([buf], baseName + '_UV.glb', { type: 'model/gltf-binary' }); } catch (e) { file = null; }
       if (!file || typeof importPlainModel !== 'function') throw new Error(res.why);
-      await importPlainModel(file, baseName + '_AI_UV');
-      uvAiSetMsg('已作为新对象导入：' + baseName + '_AI_UV');
-      setStatus('AI 生成 UV：' + res.why + '，已作为新对象「' + baseName + '_AI_UV」导入');
+      await importPlainModel(file, baseName + '_UV');
+      uvAiSetMsg('已作为新对象导入：' + baseName + '_UV · ' + secs);
+      setStatus('AI 生成 UV：' + res.why + '，已作为新对象「' + baseName + '_UV」导入 · ' + secs);
       return true;
     } catch (e) {
       var m = String((e && e.message) || e);
@@ -2345,6 +2398,7 @@
       return false;
     } finally {
       s.busy = false;
+      try { tripoBusyFx(false, node.id); } catch (eFx2) {}
       uvAiSetMsg(s.msg);
     }
   }

@@ -9555,6 +9555,22 @@ Connections:  {
     });
 
     const savedFn = window.wfTripoWebUv;
+    /* 结果要像纹理生成那样先入库：换一份能写能读的资产 mock，
+     * 记下 assetPut 的入参 —— 只断言「UV 变了」证明不了走了同一条链路。 */
+    const savedDesk = window.openagiDesktop;
+    window.__uvSaved = [];
+    window.openagiDesktop = Object.assign({}, savedDesk || {}, {
+      assetPut: async o => {
+        window.__uvSaved.push({
+          kind: o.kind, ext: o.ext, name: o.name, source: o.source,
+          len: String(o.data || '').length
+        });
+        return { ok: true, asset: { id: 'uv-asset-1', name: o.name } };
+      },
+      assetRead: async () => ({ ok: true, dataURL: url }),
+      assetList: async () => ({ ok: true, assets: [] }),
+      assetThumb: async () => ({ ok: false })
+    });
     const undo0 = API.getState().undo;
     window.__uvAi = [];
     window.wfTripoWebUv = async (dataUrl, opts) => {
@@ -9603,7 +9619,9 @@ Connections:  {
       } catch (e) { return 'ERR:' + String(e && e.message); }
     })();
     out.undoOk = undoOk;
+    out.saved = window.__uvSaved.slice();
     window.wfTripoWebUv = savedFn;
+    window.openagiDesktop = savedDesk;
     return out;
   });
   check(uvAi.hasBtn && /AI 生成 UV/.test(uvAi.btnText) && uvAi.msgHiddenWhenIdle,
@@ -9628,6 +9646,14 @@ Connections:  {
     /已写回当前对象/.test(uvAi.msg) && /Ctrl\+Z 可撤销/.test(uvAi.status),
     '写回记一条历史（Ctrl+Z 能退回原来的 UV）',
     JSON.stringify({ undoDelta: uvAi.undoDelta, undoOk: uvAi.undoOk, msg: uvAi.msg }));
+  /* 与纹理生成同一条链路：结果先 assetPut 进模型库（source 标记来源），
+   * 状态行与提示行都说清「库里也有一份」。 */
+  const uvSave = (uvAi.saved || [])[0] || null;
+  check(!!uvSave && uvSave.kind === 'model' && uvSave.ext === 'glb' &&
+    uvSave.source === 'tripo-smart-uv' && /_UV\.glb$/.test(uvSave.name) && uvSave.len > 1000 &&
+    /模型库/.test(uvAi.msg) && /模型库/.test(uvAi.status),
+    '结果按纹理生成的方式入库：assetPut（kind=model / source=tripo-smart-uv / 名字带 _UV.glb），状态行提到模型库',
+    JSON.stringify(uvSave || {}));
 
   check(errors.length === 0, '打开与操作期间无 pageerror', errors.slice(0, 3).join(' | '));
 
