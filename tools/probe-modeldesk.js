@@ -20,6 +20,33 @@ const check = (ok, name, extra) => {
 };
 const info = (name, extra) => console.log(' ·· ' + name + (extra ? ' · ' + extra : ''));
 
+/* ---- 分组运行：node tools/probe-modeldesk.js --group=bone ----
+ * 全文 67 段 / 457 项断言，全量约 70 秒。改一行只想验相关部分时，用 --group 只跑那几段：
+ * 跳过的段落是**整段包在 if 里**、连代码都不执行，省的是真实等待与绘图，不是把断言藏起来。
+ * 每组要把「这一组的全部前置段」列全 —— 少列一段会 ReferenceError，这是刻意的：
+ * 宁可直接报错，也不要静默跑一半还显示全绿。收尾区（汇总 / close / exit）永远在 if 外。
+ * 段号带 #n 的表示同一编号在文件里出现了第 n 次（如 11.9 有内容浏览器与共享贴图两段）。 */
+const GROUPS = {
+  all: null,
+  bone: ['1', '12.5', '12.6', '12.6b'],
+  uv: ['1', '11.5#2', '11.6#2', '11.9#2'],
+  view: ['1', '2', '2.5', '2.6', '4', '4b', '5', '6', '7', '7.2', '7.2b', '7.2c', '7.3', '7.3b', '7.4', '7.5'],
+};
+const ARGV = process.argv.slice(2);
+const GARG = ((ARGV.find(function (a) { return a.indexOf('--group=') === 0; }) || '').split('=')[1] || 'all').trim();
+if (!Object.prototype.hasOwnProperty.call(GROUPS, GARG)) {
+  console.error('未知分组 “' + GARG + '”，可用：' + Object.keys(GROUPS).join(' / '));
+  process.exit(2);
+}
+const WANT = GROUPS[GARG];
+const want = (id) => !WANT || WANT.indexOf(id) >= 0;
+if (WANT) console.log('· 分组运行 --group=' + GARG + '（' + WANT.length + ' 段，其余段不执行）');
+
+/* 跨段共享的中间量：在 A 段产生、B 段消费。整段包 if 之后必须提到外层，
+ * 否则「包在块里」就成了「出了块就没了」。分组跑时未列的段不会给它们赋值 —— 见上面的硬失败约定。 */
+let opened, st0, stateShape, tone, verts, inv, grid, quad, cube, VIEWS, moved, keys, pick, sel2, isl1, del, renamed, m1, m2, rt, dockAsset, dockOpen, placed, roundTrip, reopened, ext, uvOpen, du, restored, redCount, wire, slots, b64, iso, o, rig, rigUi;
+
+
 (async () => {
   const root = path.join(__dirname, '..');
   const browser = await chromium.launch({ channel: 'msedge' });
@@ -32,8 +59,8 @@ const info = (name, extra) => console.log(' ·· ' + name + (extra ? ' · ' + ex
   await page.goto(pathToFileURL(path.join(root, 'index.html')).href + '?nostore=1', { waitUntil: 'load' });
   await page.waitForTimeout(1000);
 
-  /* 1. 从桌面入口打开（走真实路径：翻页 + 骨架 + 模块 open） */
-  const opened = await page.evaluate(() => {
+  if (want('1')) { /* 1. 从桌面入口打开（走真实路径：翻页 + 骨架 + 模块 open） */
+  opened = await page.evaluate(() => {
     if (typeof window.openDeskApp !== 'function') return 'no openDeskApp';
     window.openDeskApp('modeldesk');
     return 'ok';
@@ -41,12 +68,12 @@ const info = (name, extra) => console.log(' ·· ' + name + (extra ? ' · ' + ex
   check(opened === 'ok', '桌面入口 openDeskApp("modeldesk") 可调用', opened);
   await page.waitForTimeout(2600);
 
-  const st0 = await page.evaluate(() => window.modelDesk && window.modelDesk.getState());
+  st0 = await page.evaluate(() => window.modelDesk && window.modelDesk.getState());
   check(!!(st0 && st0.hasDoc), '打开后有文档', st0 ? JSON.stringify({ v: st0.vertices, f: st0.faces, e: st0.edges }) : 'null');
 
   /* 架构守卫（P0）：st 按所有者分区，st 上的同名访问器与分区是同一字段；
    * 材质槽贴图的读写 / 解码状态收在 MDMaterialStore，不再各模块各写一份。 */
-  const stateShape = await page.evaluate(() => {
+  stateShape = await page.evaluate(() => {
     const API = window.modelDesk;
     const g = API.__debug();
     const sg = g.stateGroups || {};
@@ -211,9 +238,9 @@ const info = (name, extra) => console.log(' ·· ' + name + (extra ? ' · ' + ex
   });
   check(busyFx.mats > 0 && busyFx.hooked === busyFx.mats && busyFx.left === 0 &&
     busyFx.otherHooked === 0 && busyFx.otherLeft === 0 && busyFx.errs.length === 0,
-    '纹理生成中的世界空间条带只挂在目标对象上，可编译且结束后原样还原', JSON.stringify(busyFx));
+    '纹理生成中的世界空间条带只挂在目标对象上，可编译且结束后原样还原', JSON.stringify(busyFx));  }
 
-  /* 2. 视口是否真在渲染（拿 renderer.info，不信截图） */
+  if (want('2')) { /* 2. 视口是否真在渲染（拿 renderer.info，不信截图） */
   const gpu = await page.evaluate(() => {
     const d = window.modelDesk.__debug();
     const i = d.renderer && d.renderer.info;
@@ -231,10 +258,10 @@ const info = (name, extra) => console.log(' ·· ' + name + (extra ? ' · ' + ex
   check(gpu.cw > 400 && gpu.ch > 300, '视口尺寸正常', gpu.cw + '×' + gpu.ch);
   check(gpu.tris > 0 && gpu.calls > 0, 'WebGL 每帧有绘制', 'tri=' + gpu.tris + ' calls=' + gpu.calls);
   check(gpu.overlayEdges && gpu.overlayVerts, '拓扑边线 / 顶点叠加层已建', '');
-  info('栅格 / 手柄', JSON.stringify({ grid: gpu.grid, gizmo: gpu.gizmoVisible }));
+  info('栅格 / 手柄', JSON.stringify({ grid: gpu.grid, gizmo: gpu.gizmoVisible }));  }
 
-  /* 2.5 V1 渲染校准：色调映射真开、标签与渲染器一致、像素不过曝、三个可见面有明暗差 */
-  const tone = await page.evaluate(() => {
+  if (want('2.5')) { /* 2.5 V1 渲染校准：色调映射真开、标签与渲染器一致、像素不过曝、三个可见面有明暗差 */
+  tone = await page.evaluate(() => {
     const d = window.modelDesk.__debug();
     const THREE = window.THREE;
     const s = window.modelDesk.getState();
@@ -293,10 +320,10 @@ const info = (name, extra) => console.log(' ·· ' + name + (extra ? ' · ' + ex
     '峰值=' + tone.max + '/255 过曝像素=' + tone.clipPct + '%');
   check(tone.faceSpread >= 30, '三个可见面有明暗差（不是一块白板）',
     '顶' + tone.faces.top + ' / 前' + tone.faces.front + ' / 右' + tone.faces.right + '，差 ' + tone.faceSpread);
-  check(tone.edgeContrast >= 60, '边线压得住亮面（对比度）', '平均对比 ' + tone.edgeContrast + ' 级');
+  check(tone.edgeContrast >= 60, '边线压得住亮面（对比度）', '平均对比 ' + tone.edgeContrast + ' 级');  }
 
-  /* 2.6 V2 顶点两层（白面上也能看见） */
-  const verts = await page.evaluate(() => {
+  if (want('2.6')) { /* 2.6 V2 顶点两层（白面上也能看见） */
+  verts = await page.evaluate(() => {
     const d = window.modelDesk.__debug();
     const THREE = window.THREE;
     const g = d.pivot && d.pivot.getObjectByName('topology-vertices');
@@ -331,11 +358,11 @@ const info = (name, extra) => console.log(' ·· ' + name + (extra ? ' · ' + ex
   check(verts.layers === 2 && verts.colors[0] !== verts.colors[1],
     '顶点是「深底盘 + 浅芯」两层', JSON.stringify({ layers: verts.layers, colors: verts.colors }));
   check(verts.darkPx > 8 && verts.brightPx > 4, '顶点在白面上可辨（深环 + 亮芯都在）',
-    '深 ' + verts.darkPx + ' px / 亮 ' + verts.brightPx + ' px');
+    '深 ' + verts.darkPx + ' px / 亮 ' + verts.brightPx + ' px');  }
 
 
-  /* 3. 控件盘点：可点 vs 占位 */
-  const inv = await page.evaluate(() => {
+  if (want('3')) { /* 3. 控件盘点：可点 vs 占位 */
+  inv = await page.evaluate(() => {
     const host = document.getElementById('modelDeskHost');
     const q = s => Array.from(host.querySelectorAll(s));
     const acts = q('[data-md-act]');
@@ -368,9 +395,9 @@ const info = (name, extra) => console.log(' ·· ' + name + (extra ? ' · ' + ex
   info('占位样例', inv.placeholderSample.join(' ; '));
   info('输入框', inv.inputs.join(','));
   info('区域高度', inv.region.map(r => r.c + ':' + r.h).join(' '));
-  check(inv.region.every(r => r.n === 1), '七大区域各存在一份', '');
+  check(inv.region.every(r => r.n === 1), '七大区域各存在一份', '');  }
 
-  /* 4. 着色模式（实体 / 平涂 / 法线 / UV 岛）+ 独立「线框」叠加 */
+  if (want('4')) { /* 4. 着色模式（实体 / 平涂 / 法线 / UV 岛）+ 独立「线框」叠加 */
   const shade = await page.evaluate(async () => {
     const sel = document.getElementById('mdShadeSel');
     const chk = document.getElementById('mdWireChk');
@@ -430,10 +457,10 @@ const info = (name, extra) => console.log(' ·· ' + name + (extra ? ' · ' + ex
     shade.normals.toneMapped === false && shade.normals.solid === true && shade.normals.edge === true,
     '法线着色 = MeshNormalMaterial（不参与色调映射），可与线框叠加共存', JSON.stringify(shade.normals));
   check(shade.restored.state === 'shaded' && shade.restored.solid === true,
-    '切回实体恢复受光材质', JSON.stringify(shade.restored));
+    '切回实体恢复受光材质', JSON.stringify(shade.restored));  }
 
 
-  /* 4b. 平涂 / UV 岛着色（参考模型库的材质预览做法） */
+  if (want('4b')) { /* 4b. 平涂 / UV 岛着色（参考模型库的材质预览做法） */
   const shadeMore = await page.evaluate(async () => {
     const sel = document.getElementById('mdShadeSel');
     const apply = async (v) => {
@@ -487,10 +514,10 @@ const info = (name, extra) => console.log(' ·· ' + name + (extra ? ' · ' + ex
     shadeMore.uv.colors === true && shadeMore.uv.vertexColors === true && shadeMore.uv.solidHidden === true,
     'UV 岛着色：实体收起、岛色层（顶点色）出场', JSON.stringify(shadeMore.uv));
   check(shadeMore.restored.state === 'shaded' && shadeMore.restored.type === 'MeshStandardMaterial',
-    '切回实体恢复受光材质', JSON.stringify(shadeMore.restored));
+    '切回实体恢复受光材质', JSON.stringify(shadeMore.restored));  }
 
-  /* 5. 栅格按钮 */
-  const grid = await page.evaluate(async () => {
+  if (want('5')) { /* 5. 栅格按钮 */
+  grid = await page.evaluate(async () => {
     const before = window.modelDesk.__debug().scene.children.find(o => o.type === 'GridHelper').visible;
     document.querySelector('[data-md-act="grid"]').click();
     await new Promise(r => requestAnimationFrame(r));
@@ -498,10 +525,10 @@ const info = (name, extra) => console.log(' ·· ' + name + (extra ? ' · ' + ex
     document.querySelector('[data-md-act="grid"]').click();
     return { before, after };
   });
-  check(grid.before === true && grid.after === false, '栅格按钮真的切 GridHelper.visible', JSON.stringify(grid));
+  check(grid.before === true && grid.after === false, '栅格按钮真的切 GridHelper.visible', JSON.stringify(grid));  }
 
-  /* 6. 四视图 */
-  const quad = await page.evaluate(async () => {
+  if (want('6')) { /* 6. 四视图 */
+  quad = await page.evaluate(async () => {
     document.querySelector('[data-md-act="quad"]').click();
     await new Promise(r => setTimeout(r, 260));
     const d = window.modelDesk.__debug();
@@ -518,10 +545,10 @@ const info = (name, extra) => console.log(' ·· ' + name + (extra ? ' · ' + ex
   });
   check(quad.quad === true && quad.cls === true, '四视图开了并对 stage 打 .quad', JSON.stringify(quad));
   check(quad.ctrl === false && quad.gizmo === false, '四视图下禁用单视图导航与手柄', 'ctrl=' + quad.ctrl + ' gizmo=' + quad.gizmo);
-  check(quad.tris > 0, '四视图仍在出图', 'tri=' + quad.tris);
+  check(quad.tris > 0, '四视图仍在出图', 'tri=' + quad.tris);  }
 
-  /* 7. ViewCube（真 3D 立方体）：点面切视图 + 朝向跟随主相机 */
-  const cube = await page.evaluate(async () => {
+  if (want('7')) { /* 7. ViewCube（真 3D 立方体）：点面切视图 + 朝向跟随主相机 */
+  cube = await page.evaluate(async () => {
     const d = window.modelDesk.__debug();
     const c = d.cube;
     if (!c) return { view: '', err: 'cube 未初始化' };
@@ -538,9 +565,9 @@ const info = (name, extra) => console.log(' ·· ' + name + (extra ? ' · ' + ex
     await new Promise(res => setTimeout(res, 520));
     return { view: window.modelDesk.getState().viewName, size: c.canvas.clientWidth };
   });
-  check(cube.size > 0 && cube.view === '前视图', 'ViewCube 点面切正视图', JSON.stringify(cube));
+  check(cube.size > 0 && cube.view === '前视图', 'ViewCube 点面切正视图', JSON.stringify(cube));  }
 
-  /* 7.2 转向三角：点一下 = 绕目标点翻 90°，落点是正轴视图且箭头继续显示 */
+  if (want('7.2')) { /* 7.2 转向三角：点一下 = 绕目标点翻 90°，落点是正轴视图且箭头继续显示 */
   const cubeTurn = await page.evaluate(async () => {
     const d = window.modelDesk.__debug();
     const box = document.getElementById('mdCube');
@@ -555,11 +582,11 @@ const info = (name, extra) => console.log(' ·· ' + name + (extra ? ' · ' + ex
       shown: shown, still: box.classList.contains('on')
     };
   });
-  const VIEWS = ['前视图', '后视图', '左视图', '右视图', '顶视图', '底视图'];
+  VIEWS = ['前视图', '后视图', '左视图', '右视图', '顶视图', '底视图'];
   check(Math.abs(cubeTurn.deg - 90) < 5 && VIEWS.indexOf(cubeTurn.view) >= 0 &&
-    cubeTurn.shown && cubeTurn.still, 'ViewCube 箭头 90° 转向', JSON.stringify(cubeTurn));
+    cubeTurn.shown && cubeTurn.still, 'ViewCube 箭头 90° 转向', JSON.stringify(cubeTurn));  }
 
-  /* 7.2b 任意正视图 → 向上翻：必须落在正顶视图
+  if (want('7.2b')) { /* 7.2b 任意正视图 → 向上翻：必须落在正顶视图
    * （旧实现 phi 夹 0.08，会留下 4.6° 斜角，正是「前视图切顶视图没摆正」） */
   const cubeTop = await page.evaluate(async () => {
     const d = window.modelDesk.__debug();
@@ -574,9 +601,9 @@ const info = (name, extra) => console.log(' ·· ' + name + (extra ? ' · ' + ex
     };
   });
   check(cubeTop.view === '顶视图' && cubeTop.y > 0.99999 && Math.abs(cubeTop.z) < 0.01 && cubeTop.shown,
-    'ViewCube 翻到顶视图摆正', JSON.stringify(cubeTop));
+    'ViewCube 翻到顶视图摆正', JSON.stringify(cubeTop));  }
 
-  /* 7.2c 极点不能把按钮吞掉：顶 → 下 → 前 → 下 → 底；
+  if (want('7.2c')) { /* 7.2c 极点不能把按钮吞掉：顶 → 下 → 前 → 下 → 底；
    * 底视图里「左 / 右」要还能转画面（相机右向量转 90°，仍在底视图），
    * 「下」要能离开极点落到另一个正轴视图。上一版在极点无条件 theta=0，这三个按钮等于失效。 */
   const cubePole = await page.evaluate(async () => {
@@ -625,9 +652,9 @@ const info = (name, extra) => console.log(' ·· ' + name + (extra ? ' · ' + ex
     '底视图按「右」画面原地转 90°', JSON.stringify(cubePole.afterRight) + ' roll=' + cubePole.rightRoll);
   check(VIEWS.indexOf(cubePole.afterDown.view) >= 0 && cubePole.afterDown.view !== '底视图' &&
     cubePole.afterDown.shown, '底视图按「下」离开极点落到正轴视图',
-    JSON.stringify(cubePole.afterDown));
+    JSON.stringify(cubePole.afterDown));  }
 
-  /* 7.3 立体跟随：拖立方体 → 相机绕模型转，立方体朝向同步反着转；
+  if (want('7.3')) { /* 7.3 立体跟随：拖立方体 → 相机绕模型转，立方体朝向同步反着转；
    * 转完不再归正，四个转向三角必须收起来 */
   const cubeSync = await page.evaluate(async () => {
     const d = window.modelDesk.__debug();
@@ -648,9 +675,9 @@ const info = (name, extra) => console.log(' ·· ' + name + (extra ? ' · ' + ex
     };
   });
   check(cubeSync.dq > 0.05 && cubeSync.view === '自由' && !cubeSync.shown,
-    'ViewCube 随相机同步旋转', JSON.stringify(cubeSync));
+    'ViewCube 随相机同步旋转', JSON.stringify(cubeSync));  }
 
-  /* 7.3b 悬停与单击延迟：这两条是 `cubeHover` / `cubeClickTimer` 唯一的观测手段。
+  if (want('7.3b')) { /* 7.3b 悬停与单击延迟：这两条是 `cubeHover` / `cubeClickTimer` 唯一的观测手段。
    * 2026-11-13 把这两个键（连同 cubeDrag）从 `st` 搬进 md-viewcube 的闭包 ——
    * 拖拽有 7.3 盯着，悬停和延迟此前**一条断言都没有**，所以补在这里。
    * 扫格找命中点而不是假定画布中心：7.3 之后视角是斜的，中心点不一定落在面上。 */
@@ -706,15 +733,15 @@ const info = (name, extra) => console.log(' ·· ' + name + (extra ? ' · ' + ex
   check(!cubeHoverClick.err && (cubeHoverClick.mid === cubeHoverClick.start &&
     cubeHoverClick.end !== cubeHoverClick.start),
     'ViewCube 单击有 260ms 延迟（立刻不跳、到点才跳）',
-    JSON.stringify({ start: cubeHoverClick.start, mid: cubeHoverClick.mid, end: cubeHoverClick.end }));
+    JSON.stringify({ start: cubeHoverClick.start, mid: cubeHoverClick.mid, end: cubeHoverClick.end }));  }
 
-  /* 7.4 回轴测：后面的 Alt 导航与拾取断言都依赖这个视角 */
+  if (want('7.4')) { /* 7.4 回轴测：后面的 Alt 导航与拾取断言都依赖这个视角 */
   await page.evaluate(async () => {
     document.getElementById('mdCube').dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
     await new Promise(r => setTimeout(r, 200));
-  });
+  });  }
 
-  /* 7.5 Alt 导航门控：**不发 keydown**，只让指针事件带 altKey。
+  if (want('7.5')) { /* 7.5 Alt 导航门控：**不发 keydown**，只让指针事件带 altKey。
    * 真实浏览器里第一次按 Alt 常被窗口菜单吃掉 keydown，旧实现会「第一次拖拽无效」。 */
   const altState = await (async () => {
     const cdp = await page.context().newCDPSession(page);
@@ -745,9 +772,9 @@ const info = (name, extra) => console.log(' ·· ' + name + (extra ? ' · ' + ex
   check(Math.abs(altState.afterAlt - altState.x0) > 0.2,
     'Alt 拖拽第一次就生效（不依赖 keydown）', altState.x0.toFixed(2) + ' → ' + altState.afterAlt.toFixed(2));
   check(Math.abs(altState.afterPlain - altState.afterAlt) < 0.01,
-    '不按 Alt 的拖拽不会转相机', altState.afterAlt.toFixed(2) + ' → ' + altState.afterPlain.toFixed(2));
+    '不按 Alt 的拖拽不会转相机', altState.afterAlt.toFixed(2) + ' → ' + altState.afterPlain.toFixed(2));  }
 
-  /* 8. 变换手柄拖动（真拖，看文档与历史） */
+  if (want('8')) { /* 8. 变换手柄拖动（真拖，看文档与历史） */
   const dragInfo = await page.evaluate(() => {
     const d = window.modelDesk.__debug();
     const THREE = window.THREE;
@@ -771,11 +798,11 @@ const info = (name, extra) => console.log(' ·· ' + name + (extra ? ' · ' + ex
     pos: window.modelDesk.getDocument().nodes[0].transform.position,
     undo: window.modelDesk.getState().undo
   }));
-  const moved = Math.abs(afterDrag.pos[0] - dragInfo.pos[0]) > 1e-4;
+  moved = Math.abs(afterDrag.pos[0] - dragInfo.pos[0]) > 1e-4;
   check(moved, '拖 X 手柄能改文档里的位置', dragInfo.pos.map(n => n.toFixed(2)) + ' → ' + afterDrag.pos.map(n => n.toFixed(2)));
-  check(afterDrag.undo === dragInfo.undo + 1, '一次拖动只进一条历史', dragInfo.undo + ' → ' + afterDrag.undo);
+  check(afterDrag.undo === dragInfo.undo + 1, '一次拖动只进一条历史', dragInfo.undo + ' → ' + afterDrag.undo);  }
 
-  /* 8.5 V3 历史认网格：换一份网格 → 一次历史 → 撤销能换回去，且只多存这一版 */
+  if (want('8.5')) { /* 8.5 V3 历史认网格：换一份网格 → 一次历史 → 撤销能换回去，且只多存这一版 */
   const mv = await page.evaluate(() => {
     const M = window.SeedModel.Mesh;
     const before = window.modelDesk.getState();
@@ -807,9 +834,9 @@ const info = (name, extra) => console.log(' ·· ' + name + (extra ? ' · ' + ex
   check(mv.settledHash === mv.beforeHash, '再撤销又回到旧网格（可反复）', mv.settledHash === mv.beforeHash ? 'ok' : 'drift');
   check(mv.statesAfter === mv.statesBefore + 1,
     '只多存一版网格（未改网格的历史不复制）', mv.statesBefore + ' → ' + mv.statesAfter + ' 版');
-  check(mv.bytesAfter > mv.bytesBefore, '字节数按真实副本增长', mv.bytesBefore + ' → ' + mv.bytesAfter + ' B');
+  check(mv.bytesAfter > mv.bytesBefore, '字节数按真实副本增长', mv.bytesBefore + ' → ' + mv.bytesAfter + ' B');  }
 
-  /* 9. 细节面板改名 + 撤销 */  const ren = await page.evaluate(async () => {
+  if (want('9')) { /* 9. 细节面板改名 + 撤销 */  const ren = await page.evaluate(async () => {
     const el = document.querySelector('[data-md-global="name"]');
     if (!el) return { ok: false };
     el.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
@@ -823,9 +850,9 @@ const info = (name, extra) => console.log(' ·· ' + name + (extra ? ' · ' + ex
     return { ok: true, named, afterUndo: window.modelDesk.getDocument().name, undoN };
   });
   check(ren.named === '探针改名', '细节面板改名写进文档', JSON.stringify(ren));
-  check(ren.afterUndo === '立方体', '撤销能还原名称', String(ren.afterUndo));
+  check(ren.afterUndo === '立方体', '撤销能还原名称', String(ren.afterUndo));  }
 
-  /* 10. 大纲搜索 */
+  if (want('10')) { /* 10. 大纲搜索 */
   const search = await page.evaluate(async () => {
     const el = document.getElementById('mdOutlineSearch');
     const total = document.querySelectorAll('#mdOutlineList .md-part-row').length;
@@ -836,10 +863,10 @@ const info = (name, extra) => console.log(' ·· ' + name + (extra ? ' · ' + ex
     el.dispatchEvent(new Event('input', { bubbles: true }));
     return { total, filtered, restored: document.querySelectorAll('#mdOutlineList .md-part-row').length };
   });
-  check(search.filtered === 1 && search.restored === search.total, '大纲按名称过滤并可恢复', JSON.stringify(search));
+  check(search.filtered === 1 && search.restored === search.total, '大纲按名称过滤并可恢复', JSON.stringify(search));  }
 
-  /* 11. 快捷键层（S4）：W/E/R 生效，且输入框里打字不会误触 */
-  const keys = await page.evaluate(async () => {
+  if (want('11')) { /* 11. 快捷键层（S4）：W/E/R 生效，且输入框里打字不会误触 */
+  keys = await page.evaluate(async () => {
     const press = (k, target) => (target || window).dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true }));
     const mode = () => window.modelDesk.getState().gizmoMode;
     const out = { start: mode() };
@@ -859,9 +886,9 @@ const info = (name, extra) => console.log(' ·· ' + name + (extra ? ' · ' + ex
   check(keys.typingGuard === 'translate', '在输入框里按 E 不会误切工具', keys.typingGuard);
   check(keys.afterK === 'knife' && keys.afterQ === 'select',
     'K 切多切割、Q 回选择工具', JSON.stringify({ k: keys.afterK, q: keys.afterQ }));
-  check(keys.backticks === 'mdCmd', '反引号聚焦命令行', String(keys.backticks));
+  check(keys.backticks === 'mdCmd', '反引号聚焦命令行', String(keys.backticks));  }
 
-  /* 11.5 S1 拾取：点 / 边 / 面 + 加选 + 清空 + 遮挡剔除
+  if (want('11.5')) { /* 11.5 S1 拾取：点 / 边 / 面 + 加选 + 清空 + 遮挡剔除
    * 拾取前先把手柄摘掉：否则屏幕上的箭头会吃掉点击，测到的就不是拾取内核了。 */
   /* 先回到轴测视图并释放焦点：前视图下顶面是边缘朝向的，点不到；
    * 焦点还在命令行里的话，F9–F11 会被输入守卫挡住（这是设计，不是 bug）。 */
@@ -871,7 +898,7 @@ const info = (name, extra) => console.log(' ·· ' + name + (extra ? ' · ' + ex
     c.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
   });
   await page.waitForTimeout(260);
-  const pick = await page.evaluate(() => {
+  pick = await page.evaluate(() => {
     const d = window.modelDesk.__debug(), THREE = window.THREE;
     const r = d.canvas.getBoundingClientRect();
     const proj = (x, y, z) => {
@@ -896,7 +923,7 @@ const info = (name, extra) => console.log(' ·· ' + name + (extra ? ' · ' + ex
   await page.keyboard.down('Shift');
   await page.mouse.click(pick.v1.cx, pick.v1.cy);
   await page.keyboard.up('Shift');
-  const sel2 = await page.evaluate(() => window.modelDesk.getState().selVertex);
+  sel2 = await page.evaluate(() => window.modelDesk.getState().selVertex);
   check(sel2 === 2, 'Shift 加选到 2 个', String(sel2));
 
   await page.mouse.click(pick.empty.cx, pick.empty.cy);
@@ -944,9 +971,9 @@ const info = (name, extra) => console.log(' ·· ' + name + (extra ? ' · ' + ex
     d.gizmo.setTarget(d.pivot);
     window.modelDesk.getDocument().selection = { mode: 'object', nodeIds: [], vertexIds: [], edgeIds: [], faceIds: [] };
   });
-  await page.keyboard.press('F8');
+  await page.keyboard.press('F8');  }
 
-  /* 11.55 UV 岛：UV 数据、岛划分、点选整岛、落盘、老文件兼容 */
+  if (want('11.55')) { /* 11.55 UV 岛：UV 数据、岛划分、点选整岛、落盘、老文件兼容 */
   const uvInfo = await page.evaluate(() => {
     const d = window.modelDesk.__debug(), M = window.SeedModel.Mesh, S = window.SeedModel.Scene;
     const m = d.mesh;
@@ -987,7 +1014,7 @@ const info = (name, extra) => console.log(' ·· ' + name + (extra ? ' · ' + ex
   await page.evaluate(() => { if (document.activeElement && document.activeElement.blur) document.activeElement.blur(); });
   await page.keyboard.press('F12');
   await page.mouse.click(ip.a.cx, ip.a.cy);
-  const isl1 = await page.evaluate(() => ({
+  isl1 = await page.evaluate(() => ({
     s: window.modelDesk.getState(), doc: window.modelDesk.getDocument().selection
   }));
   check(isl1.s.selMode === 'island' && isl1.s.selFace === 1 && isl1.doc.mode === 'island' && isl1.s.selHighlight,
@@ -1005,9 +1032,9 @@ const info = (name, extra) => console.log(' ·· ' + name + (extra ? ' · ' + ex
     d.gizmo.setTarget(d.pivot);
     window.modelDesk.getDocument().selection = { mode: 'object', nodeIds: [], vertexIds: [], edgeIds: [], faceIds: [] };
   });
-  await page.keyboard.press('F8');
+  await page.keyboard.press('F8');  }
 
-  /* 11.555 热盒（按住空格）+ 对象级编辑（复制 / 删除 / 隐藏） */
+  if (want('11.555')) { /* 11.555 热盒（按住空格）+ 对象级编辑（复制 / 删除 / 隐藏） */
   await page.mouse.move(700, 430);
   await page.evaluate(() => { if (document.activeElement && document.activeElement.blur) document.activeElement.blur(); });
   await page.keyboard.down(' ');
@@ -1113,10 +1140,10 @@ const info = (name, extra) => console.log(' ·· ' + name + (extra ? ' · ' + ex
 
   await page.keyboard.press('Delete');
   await page.waitForTimeout(250);
-  const del = await page.evaluate(() => ({ n: window.modelDesk.getState().nodeCount, m: window.modelDesk.getState().meshCount }));
-  check(del.n === 1 && del.m === 1, 'Delete 删除对象并回收网格', JSON.stringify(del));
+  del = await page.evaluate(() => ({ n: window.modelDesk.getState().nodeCount, m: window.modelDesk.getState().meshCount }));
+  check(del.n === 1 && del.m === 1, 'Delete 删除对象并回收网格', JSON.stringify(del));  }
 
-  /* 6.0i 多对象：新建=追加、跨对象点选、最后一个不许删 */
+  if (want('6.0i')) { /* 6.0i 多对象：新建=追加、跨对象点选、最后一个不许删 */
   await page.evaluate(() => {
     const d = window.modelDesk.__debug();
     d.doc.name = '立方体';            // 让 nameIsAuto() 成立，创建后自动改名成「球体」
@@ -1404,7 +1431,7 @@ const info = (name, extra) => console.log(' ·· ' + name + (extra ? ' · ' + ex
   const inlineOpen = !!renameInput;
   if (renameInput) { await renameInput.fill('主体'); await renameInput.press('Enter'); }
   await page.waitForTimeout(250);
-  const renamed = await page.evaluate(function (id) {
+  renamed = await page.evaluate(function (id) {
     const doc = window.modelDesk.getDocument();
     const row = document.querySelector('#mdOutlineList .md-part-row[data-md-node="' + id + '"]');
     return {
@@ -1455,9 +1482,9 @@ const info = (name, extra) => console.log(' ·· ' + name + (extra ? ' · ' + ex
   check(hid.v === false && hid.pv === false, 'H 隐藏对象（数据与视口同步）', JSON.stringify(hid));
   await page.keyboard.press('h');
   await page.waitForTimeout(250);
-  await page.evaluate(() => window.modelDesk.reselect());
+  await page.evaluate(() => window.modelDesk.reselect());  }
 
-  /* 11.5555 右侧方框 → 参数面板（Maya 的 option box） */
+  if (want('11.5555')) { /* 11.5555 右侧方框 → 参数面板（Maya 的 option box） */
   await page.evaluate(() => document.activeElement && document.activeElement.blur());
   await page.keyboard.press('F8');
   await page.keyboard.up(' ');
@@ -1521,9 +1548,9 @@ const info = (name, extra) => console.log(' ·· ' + name + (extra ? ' · ' + ex
     '已接入算子的参数面板：参数可调 + 应用可用', JSON.stringify(pnlEx));
   await page.evaluate(() => { const x = document.querySelector('#mdHbPanel [data-hbp-act="close"]'); if (x) x.click(); });
   await page.keyboard.up(' ');
-  await page.keyboard.press('F8');
+  await page.keyboard.press('F8');  }
 
-  /* 11.56 组件变换：手柄挂到「选中组件的中心」，位移经世界→局部换算写回顶点 */
+  if (want('11.56')) { /* 11.56 组件变换：手柄挂到「选中组件的中心」，位移经世界→局部换算写回顶点 */
   /* 前面多对象块把激活对象删到只剩「立方体」（可能被复制面板改过位置）。
    * 这里不靠点选（容易点到别的对象），直接选中「当前激活网格」的第一个顶点。 */
   const compInfo = await page.evaluate(() => {
@@ -1605,9 +1632,9 @@ const info = (name, extra) => console.log(' ·· ' + name + (extra ? ' · ' + ex
     d.pivot.updateMatrixWorld(true);
     window.modelDesk.getDocument().selection = { mode: 'object', nodeIds: [], vertexIds: [], edgeIds: [], faceIds: [] };
   });
-  await page.keyboard.press('F8');
+  await page.keyboard.press('F8');  }
 
-  /* 11.57 左侧工具条：选择 / 套索 / 绘制选择 / 移动 / 旋转 / 缩放 */
+  if (want('11.57')) { /* 11.57 左侧工具条：选择 / 套索 / 绘制选择 / 移动 / 旋转 / 缩放 */
   const toolInfo = await page.evaluate(() => {
     const btns = Array.from(document.querySelectorAll('.md-tool[data-md-tool]'));
     return { ids: btns.map(function (b) { return b.dataset.mdTool; }), svgs: btns.filter(function (b) { return !!b.querySelector('svg'); }).length };
@@ -1710,15 +1737,15 @@ const info = (name, extra) => console.log(' ·· ' + name + (extra ? ' · ' + ex
     window.modelDesk.getDocument().selection = { mode: 'object', nodeIds: [], vertexIds: [], edgeIds: [], faceIds: [] };
   });
   await page.click('.md-tool[data-md-tool="select"]');
-  await page.keyboard.press('F8');
+  await page.keyboard.press('F8');  }
 
-  /* 11.58 建模工具箱的模式条：五个图标 + 当前模式回显 */
+  if (want('11.58')) { /* 11.58 建模工具箱的模式条：五个图标 + 当前模式回显 */
   const modeBtns = await page.evaluate(() => Array.from(document.querySelectorAll('.md-mode[data-md-selmode]')).map(function (b) { return b.dataset.mdSelmode; }));
   check(modeBtns.join(',') === 'object,vertex,edge,face,island', '工具箱模式条五个图标（对象/点/边/面/UV 岛）', modeBtns.join(','));
 
   await page.evaluate(() => { if (document.activeElement && document.activeElement.blur) document.activeElement.blur(); });
   await page.click('.md-mode[data-md-selmode="face"]');
-  const m1 = await page.evaluate(() => ({
+  m1 = await page.evaluate(() => ({
     mode: window.modelDesk.getState().selMode,
     on: document.querySelector('.md-mode.on').dataset.mdSelmode,
     header: document.getElementById('mdTbMode').textContent,
@@ -1729,7 +1756,7 @@ const info = (name, extra) => console.log(' ·· ' + name + (extra ? ' · ' + ex
     '点面图标：模式/高亮/标题/提示/页签同步', JSON.stringify(m1));
 
   await page.keyboard.press('F12');
-  const m2 = await page.evaluate(() => ({
+  m2 = await page.evaluate(() => ({
     mode: window.modelDesk.getState().selMode,
     on: document.querySelector('.md-mode.on').dataset.mdSelmode,
     header: document.getElementById('mdTbMode').textContent
@@ -1738,9 +1765,9 @@ const info = (name, extra) => console.log(' ·· ' + name + (extra ? ' · ' + ex
 
   await page.click('.md-tbtab[data-md-tbtab="object"]');
   const m3 = await page.evaluate(() => ({ mode: window.modelDesk.getState().selMode, tab: document.querySelector('.md-tbtab.on').textContent }));
-  check(m3.mode === 'object' && m3.tab === '对象', '「对象」页签回到对象模式', JSON.stringify(m3));
+  check(m3.mode === 'object' && m3.tab === '对象', '「对象」页签回到对象模式', JSON.stringify(m3));  }
 
-  /* 11.6 M5 基础体：工具箱 → 面板 → 创建 → 撤销 */
+  if (want('11.6')) { /* 11.6 M5 基础体：工具箱 → 面板 → 创建 → 撤销 */
   await page.evaluate(() => {
     if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
     document.getElementById('mdCube').dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
@@ -1831,9 +1858,9 @@ const info = (name, extra) => console.log(' ·· ' + name + (extra ? ' · ' + ex
   const visVertex = await page.evaluate(() => window.modelDesk.__debug().vertPoints.visible);
   await page.keyboard.press('F8');
   check(visObject === false && visVertex === true,
-    '顶点层只在顶点模式显示（重建后也要生效）', '对象=' + visObject + ' 顶点=' + visVertex);
+    '顶点层只在顶点模式显示（重建后也要生效）', '对象=' + visObject + ' 顶点=' + visVertex);  }
 
-  /* 11.7 B2a 文档多网格：老格式迁移 / 两对象隔离 / 共享实例 / 回收 / 序列化 */
+  if (want('11.7')) { /* 11.7 B2a 文档多网格：老格式迁移 / 两对象隔离 / 共享实例 / 回收 / 序列化 */
   const schema = await page.evaluate(() => {
     const S = window.SeedModel.Scene, M = window.SeedModel.Mesh, THREE = window.THREE;
     const live = S.toSeedModel(window.modelDesk.getDocument());
@@ -1898,10 +1925,10 @@ const info = (name, extra) => console.log(' ·· ' + name + (extra ? ' · ' + ex
     JSON.stringify({ shared: schema.sharedRef, alive: schema.aliveAfterFirstRemove, gone: schema.goneAfterLastRemove }));
   check(!schema.hasMeshKey && schema.meshCount === 1 && schema.nodeCount === 1 && schema.hasActive,
     '保存只写 meshes + activeNodeId（不再写 mesh）',
-    'mesh 键=' + schema.hasMeshKey + ' · 网格数=' + schema.meshCount + ' · 节点数=' + schema.nodeCount);
+    'mesh 键=' + schema.hasMeshKey + ' · 网格数=' + schema.meshCount + ' · 节点数=' + schema.nodeCount);  }
 
-  /* 11.8 B2a 存取往返：GLB 里塞两个对象，读回来结构不变 */
-  const rt = await page.evaluate(async () => {
+  if (want('11.8')) { /* 11.8 B2a 存取往返：GLB 里塞两个对象，读回来结构不变 */
+  rt = await page.evaluate(async () => {
     const S = window.SeedModel.Scene, M = window.SeedModel.Mesh, THREE = window.THREE, G = window.SeedGLB;
     const copy = S.validate(S.toSeedModel(window.modelDesk.getDocument())).doc;
     const g = new THREE.SphereGeometry(0.35, 10, 8);
@@ -1921,9 +1948,9 @@ const info = (name, extra) => console.log(' ·· ' + name + (extra ? ' · ' + ex
   });
   check(rt.ok && rt.nodes === 2 && rt.meshes === 2 && rt.faces[0] >= 6 && rt.faces[1] > 6 && rt.faces[0] !== rt.faces[1],
     'GLB 往返后两个对象的网格与面数都还在',
-    JSON.stringify({ nodes: rt.nodes, meshes: rt.meshes, faces: rt.faces }));
+    JSON.stringify({ nodes: rt.nodes, meshes: rt.meshes, faces: rt.faces }));  }
 
-  /* 11.8b 空场景也能存盘再读回：删光对象后的文档不该被「补一个幽灵节点」 */
+  if (want('11.8b')) { /* 11.8b 空场景也能存盘再读回：删光对象后的文档不该被「补一个幽灵节点」 */
   const emptyRt = await page.evaluate(() => {
     const S = window.SeedModel.Scene;
     const doc = S.validate(S.toSeedModel(window.modelDesk.getDocument())).doc;
@@ -1937,9 +1964,9 @@ const info = (name, extra) => console.log(' ·· ' + name + (extra ? ' · ' + ex
     };
   });
   check(emptyRt.ok && emptyRt.nodes === 0 && emptyRt.meshes === 0 && emptyRt.active === '' && emptyRt.warnEmpty,
-    '空场景可以序列化 / 校验（不会补幽灵节点）', JSON.stringify(emptyRt));
+    '空场景可以序列化 / 校验（不会补幽灵节点）', JSON.stringify(emptyRt));  }
 
-  /* 11.8 面数上限是策略线不是性能线：2 万面级网格应能直接转换 */
+  if (want('11.8#2')) { /* 11.8 面数上限是策略线不是性能线：2 万面级网格应能直接转换 */
   const capite = await page.evaluate(() => {
     const THREE = window.THREE, M = window.SeedModel.Mesh;
     const g = new THREE.SphereGeometry(1, 150, 100);
@@ -1953,9 +1980,9 @@ const info = (name, extra) => console.log(' ·· ' + name + (extra ? ' · ' + ex
    * 不拿固定毫秒数当硬件基准（同一台机器并行跑浏览器时 500ms 会假红）。 */
   check(capite.cap >= 50000 && capite.faces > 10000 && capite.ms < 1500,
     '面数上限抬到 50000，2 万面级网格可转换',
-    JSON.stringify(capite));
+    JSON.stringify(capite));  }
 
-  /* 11.9 底部「内容浏览器」：打开模型库 → 置于（追加）/ 打开（清空重载） */
+  if (want('11.9')) { /* 11.9 底部「内容浏览器」：打开模型库 → 置于（追加）/ 打开（清空重载） */
   const dockCss = await page.evaluate(() => {
     const el = document.querySelector('.md-dock');
     return el ? { exists: true, on: el.classList.contains('on'), h: el.getBoundingClientRect().height } : { exists: false };
@@ -1963,7 +1990,7 @@ const info = (name, extra) => console.log(' ·· ' + name + (extra ? ' · ' + ex
   check(dockCss.exists && !dockCss.on && dockCss.h <= 28,
     '内容浏览器默认收起，只占一条页签', JSON.stringify(dockCss));
 
-  const dockAsset = await page.evaluate(async () => {
+  dockAsset = await page.evaluate(async () => {
     const S = window.SeedModel.Scene, M = window.SeedModel.Mesh, G = window.SeedGLB, THREE = window.THREE;
     /* 用当前文档的副本 + 一个球，做成「两节点资产」，再塞进 GLB 的 extras */
     const copy = S.validate(S.toSeedModel(window.modelDesk.getDocument())).doc;
@@ -1999,7 +2026,7 @@ const info = (name, extra) => console.log(' ·· ' + name + (extra ? ' · ' + ex
   });
   check(menuOpen === 'ok', '文件菜单里有「打开资产…」入口', menuOpen);
   await page.waitForTimeout(500);
-  const dockOpen = await page.evaluate(() => ({
+  dockOpen = await page.evaluate(() => ({
     on: document.querySelector('.md-dock').classList.contains('on'),
     tab: document.querySelector('.md-dock-tab.on').textContent,
     cards: document.querySelectorAll('.md-cb-card').length,
@@ -2016,7 +2043,7 @@ const info = (name, extra) => console.log(' ·· ' + name + (extra ? ' · ' + ex
 
   await page.click('.md-cb-card:first-child [data-md-cb-place]');
   await page.waitForTimeout(600);
-  const placed = await page.evaluate(() => ({
+  placed = await page.evaluate(() => ({
     nodeCount: window.modelDesk.getState().nodeCount,
     undo: window.modelDesk.getState().undo,
     status: window.modelDesk.getState().status,
@@ -2026,9 +2053,9 @@ const info = (name, extra) => console.log(' ·· ' + name + (extra ? ' · ' + ex
     '「置于」把资产节点追加进当前场景（一条历史）',
     JSON.stringify({ before: dockOpen.nodeCount, after: placed.nodeCount, undo: dockOpen.undo + '→' + placed.undo }));
   check(/已置于/.test(placed.status) && placed.on,
-    '置于后有状态提示，内容浏览器保持展开', placed.status);
+    '置于后有状态提示，内容浏览器保持展开', placed.status);  }
 
-  /* 11.9b 材质不串：源材质整体并入后，新旧对象各用自己的槽位与稳定 id */
+  if (want('11.9b')) { /* 11.9b 材质不串：源材质整体并入后，新旧对象各用自己的槽位与稳定 id */
   const matIso = await page.evaluate(() => {
     const s = window.modelDesk.getState();
     const doc = window.modelDesk.getDocument();
@@ -2086,7 +2113,7 @@ const info = (name, extra) => console.log(' ·· ' + name + (extra ? ' · ' + ex
     redoPlace.detail[0].sl.every(v => v < dockOpen.slotNames.length),
     '重做「置于」恢复节点与材质槽，原对象没被副本盖掉', JSON.stringify(redoPlace));
 
-  const roundTrip = await page.evaluate(() => {
+  roundTrip = await page.evaluate(() => {
     const S = window.SeedModel.Scene;
     /* 走真实落盘格式：toSeedModel → JSON 字符串 → validate，和保存/打开同一条归一化路径 */
     const raw = JSON.parse(JSON.stringify(S.toSeedModel(window.modelDesk.getDocument())));
@@ -2165,7 +2192,7 @@ const info = (name, extra) => console.log(' ·· ' + name + (extra ? ' · ' + ex
 
   await page.click('.md-cb-card:first-child [data-md-cb-open]');
   await page.waitForTimeout(600);
-  const reopened = await page.evaluate(() => ({
+  reopened = await page.evaluate(() => ({
     nodeCount: window.modelDesk.getState().nodeCount,
     undo: window.modelDesk.getState().undo,
     names: window.modelDesk.getState().docNodes.map(n => n.name),
@@ -2178,9 +2205,9 @@ const info = (name, extra) => console.log(' ·· ' + name + (extra ? ' · ' + ex
     JSON.stringify({ nodes: reopened.nodeCount, undo: reopened.undo, names: reopened.names }));
   check(/已打开/.test(reopened.status), '打开后有状态提示', reopened.status);
   check(reopened.ids.length === dockAsset.slots && reopened.ids.every((v, i, a) => a.indexOf(v) === i),
-    '打开资产后材质 id 与资产一致且唯一', JSON.stringify(reopened.ids));
+    '打开资产后材质 id 与资产一致且唯一', JSON.stringify(reopened.ids));  }
 
-  /* 11.10 普通 GLB（没有 seedModel）也要能打开：转成可编辑网格 */
+  if (want('11.10')) { /* 11.10 普通 GLB（没有 seedModel）也要能打开：转成可编辑网格 */
   const plainBytes = await page.evaluate(async () => {
     const G = window.SeedGLB;
     const buf = await window.modelDesk.exportBytes();
@@ -2214,9 +2241,9 @@ const info = (name, extra) => console.log(' ·· ' + name + (extra ? ' · ' + ex
   check(/普通模型已转为可编辑网格/.test(plainOpen.status) && !/失败/.test(plainOpen.status) &&
     plainOpen.nodeCount >= 1,
     '普通 GLB 打开时自动转成可编辑网格（不再「打开失败」）',
-    JSON.stringify({ nodes: plainOpen.nodeCount, status: plainOpen.status }));
+    JSON.stringify({ nodes: plainOpen.nodeCount, status: plainOpen.status }));  }
 
-  /* 11.10b 零图层 = 白模：槽色 / 导入贴图仍在文档里（资产内容），
+  if (want('11.10b')) { /* 11.10b 零图层 = 白模：槽色 / 导入贴图仍在文档里（资产内容），
    * 但视口材质不能直接吃它们 —— 否则「图层 0 层却显示贴图颜色」。 */
   const importedColor = await page.evaluate(() => {
     const d = window.modelDesk.__debug();
@@ -2240,9 +2267,9 @@ const info = (name, extra) => console.log(' ·· ' + name + (extra ? ' · ' + ex
     importedColor.matColors[0] === '#ffffff' && importedColor.matMaps[0] === false,
     '导入后零图层视口按白模显示（白底、无导入贴图），槽色仍留在文档',
     JSON.stringify({ doc: importedColor.slotColors[0], mat: importedColor.matColors[0],
-      slots: importedColor.slotNames, maps: importedColor.maps }));
+      slots: importedColor.slotNames, maps: importedColor.maps }));  }
 
-  /* 11.10c 同名同材质碎片并成一个节点（导出器 16 位索引 / 按材质拆 primitive 的常见产物） */
+  if (want('11.10c')) { /* 11.10c 同名同材质碎片并成一个节点（导出器 16 位索引 / 按材质拆 primitive 的常见产物） */
   await page.evaluate(async () => {
     const THREE = window.THREE, G = window.SeedGLB;
     const scene = new THREE.Scene();
@@ -2282,9 +2309,9 @@ const info = (name, extra) => console.log(' ·· ' + name + (extra ? ' · ' + ex
   });
   check(mergedOpen.nodes.length === 1 && mergedOpen.nodes[0] === 'Body' && mergedOpen.faces[0] === 12,
     '同名同材质碎片并成一个节点（不再裂成两个 Body）',
-    JSON.stringify(mergedOpen));
+    JSON.stringify(mergedOpen));  }
 
-  /* 11.10d 多 object 各带一张贴图，但材质同名同色（Tripo 导出的常见形态）：
+  if (want('11.10d')) { /* 11.10d 多 object 各带一张贴图，但材质同名同色（Tripo 导出的常见形态）：
    * 旧逻辑按「名字 + 底色」给材质槽去重，两个对象会被并到一个槽、只剩第一张图；
    * 老资产里第二个槽的 slotMaps 为空时，补图又会按名字把第一张图补进第二个槽 ——
    * 用户看到的是「导出 gltf 贴图错位」。这里两条路径都要钉住。 */
@@ -2401,9 +2428,9 @@ const info = (name, extra) => console.log(' ·· ' + name + (extra ? ' · ' + ex
   /* 零图层 = 白模：导出也不再回挂导入时抽出的 slotMaps。
    * 槽仍然按对象拆开（上面两条断言），但两个 primitive 都应是无贴图的白色材质。 */
   check(multiTex.primImgs.length === 2 && multiTex.primImgs.every(i => i === -1),
-    '零图层导出为白模：两个 primitive 都无导入贴图', JSON.stringify(multiTex.primImgs));
+    '零图层导出为白模：两个 primitive 都无导入贴图', JSON.stringify(multiTex.primImgs));  }
 
-  /* 11.10b FBX：ASCII 网格走同一条「普通模型」导入路径 */
+  if (want('11.10b#2')) { /* 11.10b FBX：ASCII 网格走同一条「普通模型」导入路径 */
   const FBX_MINI = `; FBX 7.2.0 project file
 ; Copyright (C) 1997-2010 Autodesk Inc. and/or its licensors.
 ; All rights reserved.
@@ -2481,9 +2508,9 @@ Connections:  {
   check(fbxOpen.nodeCount === 1 && !/失败/.test(fbxOpen.status) &&
     /普通模型已转为可编辑网格/.test(fbxOpen.status),
     'FBX 打开后转成 1 个可编辑节点',
-    JSON.stringify(fbxOpen));
+    JSON.stringify(fbxOpen));  }
 
-  /* 11.11 命令行输入框必须服从建模 App 的深色风格，且不越出命令行行高 */
+  if (want('11.11')) { /* 11.11 命令行输入框必须服从建模 App 的深色风格，且不越出命令行行高 */
   const cmdStyle = await page.evaluate(() => {
     const el = document.getElementById('mdCmd');
     const r = el.getBoundingClientRect();
@@ -2506,9 +2533,9 @@ Connections:  {
   const dockClosed = await page.evaluate(() => document.querySelector('.md-dock').classList.contains('on'));
   check(dockClosed === false, '再点页签可收起内容浏览器', String(dockClosed));
   await page.click('.md-dock-tab[data-md-dock="toggle"]');
-  await page.waitForTimeout(300);
+  await page.waitForTimeout(300);  }
 
-  /* 11.11b 窗底快捷键提示条：常驻一行，且随当前工具 / 选择模式高亮 */
+  if (want('11.11b')) { /* 11.11b 窗底快捷键提示条：常驻一行，且随当前工具 / 选择模式高亮 */
   await page.keyboard.press('w');
   await page.waitForTimeout(120);
   const keybar = await page.evaluate(() => {
@@ -2525,9 +2552,9 @@ Connections:  {
   check(!!keybar && keybar.h > 0 && keybar.atBottom && keybar.chips >= 10 && keybar.on.includes('移动'),
     '窗底快捷键提示条常驻且随当前工具高亮', JSON.stringify(keybar));
   await page.keyboard.press('q');
-  await page.waitForTimeout(120);
+  await page.waitForTimeout(120);  }
 
-  /* 11.12 Maya 式变换手柄：中心 = 屏幕空间、平面手柄 = 两轴平面、外圈 = 屏幕旋转、
+  if (want('11.12')) { /* 11.12 Maya 式变换手柄：中心 = 屏幕空间、平面手柄 = 两轴平面、外圈 = 屏幕旋转、
    *       中心方块 = 整体缩放、旋转 / 缩放环跟随对象朝向、悬停高亮 */
   const giz = await page.evaluate(async () => {
     const d = window.modelDesk.__debug(), g = d.gizmo, T = window.THREE;
@@ -2659,12 +2686,12 @@ Connections:  {
     '内圈 = 绕该环自身轴旋转（拖了有反应）', JSON.stringify(giz.ringRot));
   check(giz.uniform.right > 1.2 && giz.uniform.left < 0.9 && giz.uniform.skew < 0.001,
     '中心方块整体缩放（右增大 / 左缩小 / 三轴同步）', JSON.stringify(giz.uniform));
-  check(giz.hover.kind === 'axis' && giz.hover.axis === 'x', '悬停手柄高亮', JSON.stringify(giz.hover));
+  check(giz.hover.kind === 'axis' && giz.hover.axis === 'x', '悬停手柄高亮', JSON.stringify(giz.hover));  }
 
-  /* 11.13 挤出：工具一启动就弹属性面板（厚度 / 局部平移 Z / 偏移 / 分段 / 保持面的连续性）；
+  if (want('11.13')) { /* 11.13 挤出：工具一启动就弹属性面板（厚度 / 局部平移 Z / 偏移 / 分段 / 保持面的连续性）；
    * 关闭连接性 = 每张面各自挤出（各长 4 面侧壁），开启 = 整块壳体（只在区域外边界长 6 面，
    * 内部共享边上没有隐藏的内接面）。 */
-  const ext = await page.evaluate(async () => {
+  ext = await page.evaluate(async () => {
     const d = window.modelDesk.__debug();
     const API = window.modelDesk;
     const m = d.mesh;
@@ -2825,12 +2852,12 @@ Connections:  {
   check(ext.div.faces === 12 && ext.div.verts === 12,
     '分段 2：侧壁拆成两圈（顶面仍是一张面）', JSON.stringify(ext.div));
   check(ext.areaInset < ext.areaPlain * 0.95 && ext.areaPlain > 0,
-    '偏移 -0.05 让顶面内缩', 'plain=' + ext.areaPlain + ' inset=' + ext.areaInset);
+    '偏移 -0.05 让顶面内缩', 'plain=' + ext.areaPlain + ' inset=' + ext.areaInset);  }
 
 
 
-  /* 11.5 UV 编辑器（X5a–X5e）：窗口结构 / 画布 / 拾取 / 变换 / 撤销 / 展开排布 */
-  const uvOpen = await page.evaluate(() => {
+  if (want('11.5#2')) { /* 11.5 UV 编辑器（X5a–X5e）：窗口结构 / 画布 / 拾取 / 变换 / 撤销 / 展开排布 */
+  uvOpen = await page.evaluate(() => {
     const btns = [...document.querySelectorAll('[data-md-act="uv"]')];
     if (!btns.length) return { ok: false };
     btns[0].click();
@@ -2991,7 +3018,7 @@ Connections:  {
   });
   /* 点选可能命中的是一整组同 UV 的面角（接缝重复点），不一定是第一个面角：
    * 所以取全网格里位移最大的那个，断言「像素 → UV」的换算比例。 */
-  let du = 0, dv = 0, movedCount = 0;
+  du = 0, dv = 0, movedCount = 0;
   for (let i = 0; i < uvDrag0.uvs.length; i += 2) {
     const a = uvDrag1.uvs[i] - uvDrag0.uvs[i];
     const b = uvDrag1.uvs[i + 1] - uvDrag0.uvs[i + 1];
@@ -3010,7 +3037,7 @@ Connections:  {
     const s = window.modelDesk.getState();
     return { uvs: Array.from(d.mesh.uvs), undo: s.undo };
   });
-  let restored = 0;
+  restored = 0;
   for (let i = 0; i < uvUndo.uvs.length; i++) if (Math.abs(uvUndo.uvs[i] - uvDrag0.uvs[i]) < 1e-9) restored++;
   check(restored === uvUndo.uvs.length,
     'Ctrl+Z / undo 还原 UV 坐标', restored + '/' + uvUndo.uvs.length);
@@ -3175,9 +3202,9 @@ Connections:  {
     return { label: btn.textContent, shown, items, closed: drop.hidden };
   });
   check(uvMenu.shown && uvMenu.items.indexOf('撤销') >= 0 && uvMenu.closed,
-    '菜单能展开 / 收起，编辑菜单含撤销等命令', JSON.stringify({ label: uvMenu.label, items: uvMenu.items.length }));
+    '菜单能展开 / 收起，编辑菜单含撤销等命令', JSON.stringify({ label: uvMenu.label, items: uvMenu.items.length }));  }
 
-  /* 11.6 X5f 已落地的一半：圆柱/球形投影、棋盘格、缝合、点击提示 */
+  if (want('11.6#2')) { /* 11.6 X5f 已落地的一半：圆柱/球形投影、棋盘格、缝合、点击提示 */
   const uvProj = await page.evaluate(() => {
     const s0 = window.modelDesk.getState();
     const okCyl = window.modelDesk.uvCommand('projCyl');
@@ -3330,7 +3357,7 @@ Connections:  {
   const texFile = RUN.artifact('uvtex.svg');
   fs.writeFileSync(texFile, '<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32">' +
     '<rect width="32" height="32" fill="#ff2d55"/></svg>');
-  const redCount = await page.evaluate(() => {
+  redCount = await page.evaluate(() => {
     const c = document.getElementById('mdUvCanvas');
     const ctx = c.getContext('2d');
     const d = ctx.getImageData(0, 0, c.width, c.height).data;
@@ -3421,7 +3448,7 @@ Connections:  {
 
   /* 线框必须按拓扑画：平面上的 4 张四边面 = 12 条边都要出来。
    * 旧实现按相邻面法线过滤（共面内部边隐藏），这里只剩 8 条，正好把环切 / 细分线吞掉。 */
-  const wire = await page.evaluate(async () => {
+  wire = await page.evaluate(async () => {
     const M = window.SeedModel.Mesh;
     const m = M.create();
     m.positions = [0, 0, 0, 1, 0, 0, 2, 0, 0, 0, 0, 1, 1, 0, 1, 2, 0, 1, 0, 0, 2, 1, 0, 2, 2, 0, 2];
@@ -3698,9 +3725,9 @@ Connections:  {
     if (b) b.click();
     return { open: window.modelDesk.getState().uvOpen, dom: !!document.getElementById('mdUvWin') };
   });
-  check(!uvClose.open && !uvClose.dom, '关闭按钮移除窗口并复位 uvOpen', JSON.stringify(uvClose));
+  check(!uvClose.open && !uvClose.dom, '关闭按钮移除窗口并复位 uvOpen', JSON.stringify(uvClose));  }
 
-  /* 11.14 挤出专用操纵器：法线箭头（拖 = 厚度）+ 箭头根部轴心方柄（右拖放大 / 左拖缩小顶面）。
+  if (want('11.14')) { /* 11.14 挤出专用操纵器：法线箭头（拖 = 厚度）+ 箭头根部轴心方柄（右拖放大 / 左拖缩小顶面）。
    * 断言以「参数 + 面板数字 + 历史」为准，不依赖截图。 */
   const extGiz = await page.evaluate(async () => {
     const API = window.modelDesk, d = API.__debug();
@@ -3868,9 +3895,9 @@ Connections:  {
     extGiz.cancel.historyClean === true && extGiz.cancel.gizmoHidden === true,
     'Esc 取消：网格与历史无痕、手柄收起', JSON.stringify(extGiz.cancel));
   check(extGiz.transformHidden === true && extGiz.commit.transformBack === true,
-    '挤出会话里变换手柄让位，提交后恢复', JSON.stringify({ hidden: extGiz.transformHidden, back: extGiz.commit.transformBack }));
+    '挤出会话里变换手柄让位，提交后恢复', JSON.stringify({ hidden: extGiz.transformHidden, back: extGiz.commit.transformBack }));  }
 
-  /* 11.15 绘画工具箱：左上角模式切换 → 笔刷设置 → 在模型上画一笔，贴图写回文档 */
+  if (want('11.15')) { /* 11.15 绘画工具箱：左上角模式切换 → 笔刷设置 → 在模型上画一笔，贴图写回文档 */
   const paintTab = await page.evaluate(() => {
     const b = document.querySelector('[data-md-editor-btn="paint"]');
     if (b) b.click();
@@ -4246,7 +4273,7 @@ Connections:  {
   check(paintLayout.overlap === 0, '绘画面板分区互不遮挡', JSON.stringify(paintLayout));
 
   /* 笔刷形状：3 行 3 列槽位，每个槽都有形状预览，当前槽高亮，自定义槽是空槽 */
-  const slots = await page.evaluate(() => {
+  slots = await page.evaluate(() => {
     const grid = document.getElementById('mdBrushGrid');
     const cs = grid ? getComputedStyle(grid) : null;
     const items = Array.from(document.querySelectorAll('[data-md-brushshape]'));
@@ -4303,7 +4330,7 @@ Connections:  {
   check(!!chooser, '点击空自定义槽会打开笔刷图片选择', chooser ? 'filechooser' : 'no filechooser');
 
   /* 自定义笔尖：走真实的文件选择 → 解码 → 状态 / 预览 */
-  const b64 = await page.evaluate(() => {
+  b64 = await page.evaluate(() => {
     const c = document.createElement('canvas'); c.width = c.height = 16;
     const g = c.getContext('2d');
     g.fillStyle = '#fff'; g.beginPath(); g.arc(8, 8, 7, 0, Math.PI * 2); g.fill();
@@ -4536,9 +4563,9 @@ Connections:  {
     paintUndo.redoOk === true && paintUndo.nBack === 1 && paintUndo.mapSame === true &&
     paintUndo.gizmoHidden === true,
     '画笔笔画可撤销 / 重做（栈里少一层再回来，贴图始终在）',
-    JSON.stringify({ undoOk: paintUndo.undoOk, ops: paintUndo.n0 + '→' + paintUndo.nMid + '→' + paintUndo.nBack, mapSame: paintUndo.mapSame, gizmoHidden: paintUndo.gizmoHidden }));
+    JSON.stringify({ undoOk: paintUndo.undoOk, ops: paintUndo.n0 + '→' + paintUndo.nMid + '→' + paintUndo.nBack, mapSame: paintUndo.mapSame, gizmoHidden: paintUndo.gizmoHidden }));  }
 
-  /* 11.24 绘制的笔迹也是「图层」：必须出现在材质图层列表里，能单独显隐 / 删除，
+  if (want('11.24')) { /* 11.24 绘制的笔迹也是「图层」：必须出现在材质图层列表里，能单独显隐 / 删除，
    * 且隐藏层仍按 on:false 落盘（否则重开页面就丢层）。 */
   const drawnLayer = await page.evaluate(async () => {
     const API = window.modelDesk, doc = API.getDocument();
@@ -5178,9 +5205,9 @@ Connections:  {
       seamInk.changed < seamInk.single * 2.6 && seamInk.undoOk && seamInk.undoOk2,
       '跨 UV 接缝：接缝两侧各点一下，不连成横穿图集的长线',
       JSON.stringify(seamInk));
-  }
+  }  }
 
-  /* 11.16 架构修复：笔迹必须叠在混合层之上。
+  if (want('11.16')) { /* 11.16 架构修复：笔迹必须叠在混合层之上。
    * 走真实 UI 加一张混合层，再画一笔 —— 抬笔后材质贴图上必须仍有笔刷色像素。
    * 修复前 stroke 被合成在混合层之下，指针一抬就被不透明贴图整片盖掉。 */
   const mixB64 = await page.evaluate(() => {
@@ -5334,9 +5361,9 @@ Connections:  {
   });
   check(blurStroke.type === 'blur' && blurStroke.maskPx > 0 && blurKeep.red > 0,
     'Shift + 拖动 = 模糊笔（推 blur 遮罩层且笔迹色仍在）',
-    JSON.stringify({ blurStroke, blurKeep, before: blurStroke.before }));
+    JSON.stringify({ blurStroke, blurKeep, before: blurStroke.before }));  }
 
-  /* 11.24 性能债务：橡皮 / 模糊笔拖动时只重算笔刷脏块。
+  if (want('11.24#2')) { /* 11.24 性能债务：橡皮 / 模糊笔拖动时只重算笔刷脏块。
    * 这两类笔以前每帧整图重合成（图层重混 + 全图 blur），是拖动手感最差的两支工具。
    * 断言口径：拖动期间 mixStats().compose 不增长（整图重算次数），
    * 且橡皮在拖动中已经把红色笔迹擦掉（说明增量结果真的上了视口）。 */
@@ -5563,9 +5590,9 @@ Connections:  {
     paintTiled.n1 >= paintTiled.nMid && paintTiled.n1 <= paintTiled.nMid + 1 &&
     paintTiled.inkPx > 0 && paintTiled.clipped === false && /已写入贴图/.test(paintTiled.status),
     '平铺 / 越界 UV 的模型仍能画上（越界时不做岛裁剪，也不落画布外）',
-    JSON.stringify(paintTiled));
+    JSON.stringify(paintTiled));  }
 
-  /* 11.16 绘画材质槽：面板里能显式选槽，选中的槽优先于「落笔面自动取槽」。
+  if (want('11.16#2')) { /* 11.16 绘画材质槽：面板里能显式选槽，选中的槽优先于「落笔面自动取槽」。
    * 为了证明不是「碰巧命中同一槽」，故意把落笔点选在槽 0 的面上，再强制写槽 1。 */
   const paintSlotPick = await page.evaluate(async () => {
     const API = window.modelDesk, T = window.THREE;
@@ -5674,9 +5701,9 @@ Connections:  {
     paintSlotPick.delta0 === 0 && paintSlotPick.delta1 <= 1 && paintSlotPick.grew1 === true &&
     /已写入贴图/.test(paintSlotPick.status),
     '绘画材质槽：选定槽后落在别的槽的面也只写这一槽',
-    JSON.stringify(paintSlotPick));
+    JSON.stringify(paintSlotPick));  }
 
-  /* 11.17 多对象绘画：激活对象不是鼠标下那个时，落笔前自动切过去。
+  if (want('11.17')) { /* 11.17 多对象绘画：激活对象不是鼠标下那个时，落笔前自动切过去。
    * 导入的多材质模型常拆成多个节点，只按激活对象求交会「点哪都没反应」。 */
   const paintAutoNode = await page.evaluate(() => {
     const API = window.modelDesk, SM = window.SeedModel, T = window.THREE;
@@ -5758,7 +5785,7 @@ Connections:  {
     JSON.stringify(paintAutoNode));
 
   /* 单独显示（隔离所选）：只留当前对象，再点一次恢复；文档里的 node.visible 不受影响 */
-  const iso = await page.evaluate(() => {
+  iso = await page.evaluate(() => {
     const API = window.modelDesk;
     /* 单对象场景看不出隔离效果：先 Ctrl+D 复制一个（也是用户走得到的路径） */
     if (API.getState().nodeCount < 2) {
@@ -6153,9 +6180,9 @@ Connections:  {
   check(uiCtrl.cmdView === '后视图' && uiCtrl.cmdVertsOff === false &&
     uiCtrl.cmdTone === 'reinhard' && Math.abs(uiCtrl.cmdExposure - 1.1) < 1e-6 && uiCtrl.cmdRestore === '轴测',
     '命令行 camera / display / tone / exposure 全部生效',
-    JSON.stringify({ view: uiCtrl.cmdView, verts: uiCtrl.cmdVertsOff, tone: uiCtrl.cmdTone, exp: uiCtrl.cmdExposure }));
+    JSON.stringify({ view: uiCtrl.cmdView, verts: uiCtrl.cmdVertsOff, tone: uiCtrl.cmdTone, exp: uiCtrl.cmdExposure }));  }
 
-  /* 12. 选择：对象多选（视口 Shift/Ctrl）、对象框选、全选/反选/清除、预选、岛色、持久化 */
+  if (want('12')) { /* 12. 选择：对象多选（视口 Shift/Ctrl）、对象框选、全选/反选/清除、预选、岛色、持久化 */
   await page.keyboard.press('F8');
   await page.evaluate(() => {
     const API = window.modelDesk, S = window.SeedModel.Scene;
@@ -6249,7 +6276,7 @@ Connections:  {
     return { out, ids };
   }, { ids: selSetup.ids, a: selSetup.a, b: selSetup.b });
 
-  const o = objSel.out;
+  o = objSel.out;
   const GOLD = 'f5a623', GRAY = '8c939c';
   check(o.clickB.ids.length === 1 && o.clickB.active === objSel.ids[1] && o.clickB.wires.length === 0,
     '视口点选对象：换选并激活（单选只用手柄，不套线）', JSON.stringify(o.clickB));
@@ -6930,9 +6957,9 @@ Connections:  {
     return { canvas: !!p.canvas, undo: s.undo, tool: s.paintTool };
   });
   check(fillByKey.canvas === true && fillByKey.undo === fillUndoBefore + 1 && fillByKey.tool === 'brush',
-    '快捷键 G 执行岛填充，且不改变当前绘制工具', JSON.stringify(fillByKey));
+    '快捷键 G 执行岛填充，且不改变当前绘制工具', JSON.stringify(fillByKey));  }
 
-  /* 14. 软选择：体积 vs 表面距离 / 热力图 / 按权重变换 */
+  if (want('14')) { /* 14. 软选择：体积 vs 表面距离 / 热力图 / 按权重变换 */
   await page.evaluate(() => {
     const tb = document.querySelector('[data-md-editor-btn="model"]');
     if (tb) tb.click();
@@ -7052,9 +7079,9 @@ Connections:  {
     Math.abs(softDrag.dt - softDrag.expect) < 0.01,
     '周围顶点按软选择权重跟随（位移 = 选中点位移 × 权重）', JSON.stringify(softDrag));
   check(softDrag.undo >= 1 && softDrag.restored,
-    '软选择变换记一条历史，撤销后整体还原', JSON.stringify({ undo: softDrag.undo, restored: softDrag.restored }));
+    '软选择变换记一条历史，撤销后整体还原', JSON.stringify({ undo: softDrag.undo, restored: softDrag.restored }));  }
 
-  /* 12.9 换文档（新建 / 打开别的模型）：属于上一份网格的绘画状态必须一起失效。
+  if (want('12.9')) { /* 12.9 换文档（新建 / 打开别的模型）：属于上一份网格的绘画状态必须一起失效。
    * 面 id 每份文档都从同一批号开始编，旧的魔棒锁岛在新网格里往往仍「找得到」，
    * 留着就会把笔裁到一张无关的岛上 —— 用户看到的就是「换模型后画不上」。 */
   const docSwitch = await page.evaluate(async () => {
@@ -7074,9 +7101,9 @@ Connections:  {
   });
   check(docSwitch.userSlot === -1 && docSwitch.lockIsland === -1 && !docSwitch.tex && !docSwitch.canvas,
     '换文档后旧材质槽 / 魔棒锁岛 / 绘画工作副本一并失效',
-    JSON.stringify(docSwitch));
+    JSON.stringify(docSwitch));  }
 
-  /* 14.1 渲染视图：属性面板与视图工坊共用同一个参数内核（js/view-settings.js）。
+  if (want('14.1')) { /* 14.1 渲染视图：属性面板与视图工坊共用同一个参数内核（js/view-settings.js）。
    * 这里不比对「长得像不像」，而是比对两边的 FIELDS 是不是同一个对象、
    * 每一项的键序与默认值是否一致，再验证预览与导出真的跑通。 */
   const rvOpen = await page.evaluate(() => {
@@ -7400,9 +7427,9 @@ Connections:  {
     const chip = host && host.querySelector('[data-md-rv="view"][data-v="iso"]');
     if (chip && chip.classList.contains('on')) chip.click();
   });
-  await page.waitForTimeout(600);
+  await page.waitForTimeout(600);  }
 
-  /* 12.9 吸管三约：纹理色 / 跨对象不切选择 / 平涂「显示=纹理=吸管」
+  if (want('12.9#2')) { /* 12.9 吸管三约：纹理色 / 跨对象不切选择 / 平涂「显示=纹理=吸管」
    * 两个盒子左右分开，贴图纯红 / 纯绿：光照后的渲染色与纹理色不会碰巧相等，
    * 这样「取到的是纹理而不是渲染」才能被断言，而不是靠肉眼。 */
   await page.evaluate(async () => {
@@ -7855,9 +7882,9 @@ Connections:  {
   check(uvStack.eyeColor && uvStack.eyeColor[1] > 140 && uvStack.eyeColor[2] < 130 && uvStack.cfgSame,
     '眼睛只改预览显隐，不写图层配置', JSON.stringify({ eye: uvStack.eyeColor, cfgSame: uvStack.cfgSame }));
   /* 收尾：关掉 UV 编辑器，别让它浮在最后那张整窗截图上 */
-  await page.evaluate(() => { window.modelDesk.closeUVEditor(); });
+  await page.evaluate(() => { window.modelDesk.closeUVEditor(); });  }
 
-  /* 12.9 对象独占槽（纹理归属根治，见 docs/提案-纹理归属-对象槽隔离.md） */
+  if (want('12.9#3')) { /* 12.9 对象独占槽（纹理归属根治，见 docs/提案-纹理归属-对象槽隔离.md） */
   const slotOwner = await page.evaluate(() => {
     const S = window.SeedModel.Scene, M = window.SeedModel.Mesh;
     const desk = window.modelDesk;
@@ -7968,12 +7995,12 @@ Connections:  {
   check(slotOwner.groupMoved === 0,
     '同一资产 slotGroup 的内部材质共享不拆（GLB 多对象一套 UV）', JSON.stringify(slotOwner));
   check(slotOwner.blockedApplied === 0 && slotOwner.ownedApplied > 0,
-    'applySlotTexture 按 owner 写入：别人的槽一张材质都不写', JSON.stringify(slotOwner));
+    'applySlotTexture 按 owner 写入：别人的槽一张材质都不写', JSON.stringify(slotOwner));  }
 
-  /* 12.5 保留骨架的导入（阶段 2）：用程序化生成的蒙皮 GLB 走完整导入链，
+  if (want('12.5')) { /* 12.5 保留骨架的导入（阶段 2）：用程序化生成的蒙皮 GLB 走完整导入链，
    * 验证「骨架 / 权重 / 组节点 / SkinnedMesh」都活着，且导出后仍带着它们。
    * 不依赖 Tripo，也不读任何外部资产。 */
-  const rig = await page.evaluate(async () => {
+  rig = await page.evaluate(async () => {
     const THREE = window.THREE, S = window.SeedModel.Scene, G = window.SeedGLB;
 
     /* 4 顶点两三角的蒙皮片：左半绑 root，右半绑 tip */
@@ -8072,11 +8099,11 @@ Connections:  {
   check(rig.groupRow && rig.groupSelMeshes >= 1,
     '大纲点骨架根会选中整棵子树的网格（可整体变换）', JSON.stringify(rig));
   check(rig.rtOk && rig.rtSkins === rig.skinIds && rig.rtSkeletons === rig.skelIds,
-    '导出往返后骨架与蒙皮仍在（存盘不丢绑定）', JSON.stringify(rig));
+    '导出往返后骨架与蒙皮仍在（存盘不丢绑定）', JSON.stringify(rig));  }
 
-  /* 12.6 骨架 / 权重编辑器（P0 / P2 / P3）：属性页要真能点到、改到文档、画到视口。
+  if (want('12.6')) { /* 12.6 骨架 / 权重编辑器（P0 / P2 / P3）：属性页要真能点到、改到文档、画到视口。
    * 上一步已经把带骨架的模型打开；这里选中它的网格节点，走真实点击。 */
-  const rigUi = await page.evaluate(async () => {
+  rigUi = await page.evaluate(async () => {
     const sleep = ms => new Promise(r => setTimeout(r, ms));
     const S = window.SeedModel.Scene;
     const Rig = window.SeedRigEdit;
@@ -8379,9 +8406,9 @@ Connections:  {
   check(rigUi.added === 1 && rigUi.rigRows1 === rigUi.rigRows0 + 1 && rigUi.jointSelected === 1 && rigUi.restored,
     '「＋ 子骨」追加关节并自动选中；「删除骨」恢复原数量', JSON.stringify({
       added: rigUi.added, rows: rigUi.rigRows1, sel: rigUi.jointSelected, restored: rigUi.restored
-    }));
+    }));  }
 
-  /* 12.6b 骨骼外观页（显示 → 骨骼外观…）：显隐 / 颜色 / 大小 / 不透明度
+  if (want('12.6b')) { /* 12.6b 骨骼外观页（显示 → 骨骼外观…）：显隐 / 颜色 / 大小 / 不透明度
    * 全都收在一个独立浮层里，改任何一项视口立刻重画。这里走真实点击与滑杆事件，
    * 不看代码里的默认值，只认「屏幕上那个东西变了没有」。 */
   const boneCfg = await page.evaluate(async () => {
@@ -8602,9 +8629,9 @@ Connections:  {
   check(rigUi.bonesStayOnObject && rigUi.overlayCleared,
     '骨架叠加不绑属性页；「显示 → 隐藏骨骼」后叠加层收起', JSON.stringify({
       stay: rigUi.bonesStayOnObject, cleared: rigUi.overlayCleared
-    }));
+    }));  }
 
-  /* 12.7 拖文件进场景：整窗遮罩 / 松手导入 / 扩展名过滤 / 文件菜单入口。
+  if (want('12.7')) { /* 12.7 拖文件进场景：整窗遮罩 / 松手导入 / 扩展名过滤 / 文件菜单入口。
    * 用一个最小 OBJ 走完整链路（FBX / GLB 走同一个 Model3D.load 分支）。 */
   const dropUi = await page.evaluate(async () => {
     const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -8689,18 +8716,18 @@ Connections:  {
   check(dropUi.menuHit && dropUi.inputOk,
     '「文件 → 导入模型文件…」入口与隐藏 file input（FBX / 多选）存在', JSON.stringify({
       menu: dropUi.menuHit, input: dropUi.inputOk
-    }));
+    }));  }
 
-  /* 13. 截图（整窗 + 视口） */
+  if (want('13')) { /* 13. 截图（整窗 + 视口） */
   try {
     const win = await page.$('#modelDeskWin');
     const shotWin = win ? await RUN.shot(win, 'window.png') : null;
     const stage = await page.$('#mdStage');
     const shotVp = stage ? await RUN.shot(stage, 'stage.png') : null;
     if (shotWin || shotVp) info('截图', [shotWin, shotVp].filter(Boolean).join(' , '));
-  } catch (e) { info('截图失败', String(e && e.message)); }
+  } catch (e) { info('截图失败', String(e && e.message)); }  }
 
-  /* 11.9 共享贴图的组件（左栏）+ 独立重排并脱离原贴图
+  if (want('11.9#2')) { /* 11.9 共享贴图的组件（左栏）+ 独立重排并脱离原贴图
    * 放在最后：这一段会新建对象、改材质槽，避免影响前面各段的场景假设。 */
   const uvShare = await page.evaluate(async () => {
     const API = window.modelDesk;
@@ -8836,7 +8863,7 @@ Connections:  {
     uvShare.detach.layers.length === 1 && uvShare.detach.layers[0] !== '测试底图' &&
     /不再引用原贴图/.test(uvShare.detach.toast),
     '独立重排：重排 UV 后按旧 UV 重采样出新贴图并落到独占槽，旧图层栈清空（不再引用原贴图）',
-    JSON.stringify(uvShare.detach));
+    JSON.stringify(uvShare.detach));  }
   check(errors.length === 0, '打开与操作期间无 pageerror', errors.slice(0, 3).join(' | '));
 
   await browser.close();

@@ -43,7 +43,11 @@
     "test:mdshape": "node tools/probe-md-shape.js",
     "test:mdwire": "node tools/probe-md-wire.js",
     "test:mdbake": "node tools/probe-md-bake.js",
-    "test:mdlevels": "node tools/probe-md-levels.js"
+    "test:mdlevels": "node tools/probe-md-levels.js",
+    "test:md": "node tools/probe-modeldesk.js",
+    "test:md:bone": "node tools/probe-modeldesk.js --group=bone",
+    "test:md:uv": "node tools/probe-modeldesk.js --group=uv",
+    "test:md:view": "node tools/probe-modeldesk.js --group=view"
   },
   "dependencies": {
     "playwright-core": "^1.64.1"
