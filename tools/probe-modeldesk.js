@@ -32,7 +32,7 @@ const GROUPS = {
   uv: ['1', '11.5#2', '11.6#2', '11.9#2', '11.9c'],
   view: ['1', '2', '2.5', '2.6', '4', '4b', '5', '6', '7', '7.2', '7.2b', '7.2c', '7.3', '7.3b', '7.4', '7.5'],
   /* 内容浏览器：库列表 / 置于 / 打开 + 关卡改名（11.9d 依赖 11.9 造的那份资产 mock） */
-  dock: ['1', '11.9', '11.9d', '11.9e'],
+  dock: ['1', '11.9', '11.9d', '11.9e', '11.9f'],
 };
 const ARGV = process.argv.slice(2);
 const GARG = ((ARGV.find(function (a) { return a.indexOf('--group=') === 0; }) || '').split('=')[1] || 'all').trim();
@@ -9088,6 +9088,152 @@ Connections:  {
       gone: dockDel.cardGone, level: dockDel.levelStillThere,
       unlinked: dockDel.levelAssetIdCleared, nodes: dockDel.nodesKept, status: dockDel.status
     }));  }
+  if (want('11.9f')) { /* 11.9f 内容浏览器 UI：单行头 / 计数筛选 / 排序 / 卡片布局 / 单击与双击 */
+  const dockUi = await page.evaluate(async () => {
+    const API = window.modelDesk;
+    const sleep = ms => new Promise(r => setTimeout(r, ms));
+    const out = {};
+    const savedDesk = window.openagiDesktop;
+    window.__reads = 0;
+    const now = Date.now();
+    window.__uiAssets = [
+      { id: 'u1', name: '甲_头模.glb', kind: 'model', ext: 'glb', size: 900*1024, created: now - 1e6, updated: now - 1e6 },
+      { id: 'u2', name: '乙_关卡.glb', kind: 'model', ext: 'glb', level: 1, levelId: 'lvA', nodeCount: 9, size: 1500*1024, created: now - 5e6, updated: now - 5e6 },
+      { id: 'u3', name: '丙_头发.fbx', kind: 'model', ext: 'fbx', size: 300*1024, created: now - 9e6, updated: now - 9e6 },
+      { id: 'u4', name: '丁_道具.glb', kind: 'model', ext: 'glb', size: 200*1024, created: now - 1.3e7, updated: now - 1.3e7 },
+      { id: 'u5', name: '戊_第二关.glb', kind: 'model', ext: 'glb', level: 1, levelId: 'lvB', nodeCount: 3, size: 600*1024, created: now - 2e7, updated: now - 2e7 }
+    ];
+    window.openagiDesktop = {
+      assetPut: async o => ({ ok: true, asset: { id: o.id, name: o.name } }),
+      assetList: async () => ({ ok: true, assets: window.__uiAssets.map(a => Object.assign({}, a)) }),
+      assetRead: async () => { window.__reads++; return { ok: false }; },
+      assetThumb: async () => ({ ok: false })
+    };
+    const rf = document.querySelector('[data-md-dock="refresh"]');
+    if (rf) rf.click();
+    await sleep(900);
+
+    const tabs = document.querySelector('.md-dock-tabs');
+    const filters = document.getElementById('mdDockFilters');
+    const search = document.getElementById('mdDockSearch');
+    const sortBtn = document.getElementById('mdDockSort');
+    const chips = [...document.querySelectorAll('[data-md-cbf]')];
+
+    /* 1) 头部只有一行：筛选、搜索、排序、刷新全在 .md-dock-tabs 里，且同一水平线 */
+    const tabsRect = tabs.getBoundingClientRect();
+    const inTabs = chips.every(c => tabs.contains(c)) && tabs.contains(search) && tabs.contains(sortBtn);
+    const sameRow = chips.every(c => Math.abs(c.getBoundingClientRect().top - search.getBoundingClientRect().top) < 10);
+    out.head = {
+      inTabs, sameRow,
+      h: Math.round(tabsRect.height),
+      chips: chips.map(c => c.textContent.trim()),
+      hasSearch: !!search, hasSort: !!sortBtn, hasRefresh: !!rf,
+      filtersInTabs: !!(filters && tabs.contains(filters)),
+      filtersH: filters ? Math.round(filters.getBoundingClientRect().height) : -1
+    };
+
+    /* 2) 筛选带计数：全部 5 / 模型 3 / 关卡 2 */
+    out.counts = chips.map(c => ({
+      k: c.dataset.mdCbf,
+      label: c.textContent.replace(/\d+$/, '').trim(),
+      n: Number((c.querySelector('em') || {}).textContent)
+    }));
+
+    /* 3) 卡片布局：动作行横排、不占半张卡；缩略图 52。
+     * 全量跑到这里时 dock 可能被前面的段落（UV 工作区等）连带藏起来了，
+     * 直接量会得到 0×0。所以把一张卡片克隆进一个离屏容器里量 ——
+     * 量的是 CSS（网格间距 / 动作行 / 缩略图尺寸），与 dock 开关状态无关。 */
+    const card = document.querySelector('.md-cb-card');
+    const stage = document.createElement('div');
+    stage.className = 'md-app';
+    stage.style.cssText = 'position:absolute;left:-9999px;top:0;width:900px;';
+    stage.innerHTML = '<div class="md-dock-body"><div class="md-cb-grid">' + card.outerHTML + '</div></div>';
+    document.body.appendChild(stage);
+    const card2 = stage.querySelector('.md-cb-card');
+    const cr = card2.getBoundingClientRect();
+    const acts = card2.querySelector('.md-cb-acts');
+    const ar = acts.getBoundingClientRect();
+    const btns = [...acts.querySelectorAll('.md-cb-btn')].map(b => b.getBoundingClientRect());
+    const thumb = card2.querySelector('.md-cb-thumb').getBoundingClientRect();
+    out.card = {
+      w: Math.round(cr.width), h: Math.round(cr.height),
+      actsH: Math.round(ar.height), actsPct: Math.round(ar.height / cr.height * 100),
+      sameLine: btns.length > 1 ? btns.every(b => Math.abs(b.top - btns[0].top) < 2) : true,
+      btnN: btns.length,
+      thumb: Math.round(thumb.width) + '×' + Math.round(thumb.height),
+      inFlow: !!document.querySelector('.md-cb-card')
+    };
+    stage.remove();
+
+    /* 4) 关卡卡：左边框加粗 + 缩略图上有关卡角标 */
+    const lvCard = document.querySelector('.md-cb-level');
+    out.level = {
+      borderW: lvCard ? parseFloat(getComputedStyle(lvCard).borderLeftWidth) : 0,
+      badge: lvCard ? ((lvCard.querySelector('.md-cb-badge') || {}).textContent || '') : '',
+      plainBadge: !!card.querySelector('.md-cb-badge')
+    };
+
+    /* 5) 排序：最近 → 名称 → 大小，顺序真的变 */
+    const names = () => [...document.querySelectorAll('.md-cb-meta b')].map(n => n.textContent);
+    out.order = { recent: names() };
+    sortBtn.click(); await sleep(220);
+    out.order.name = names();
+    out.order.nameLabel = sortBtn.textContent.trim();
+    sortBtn.click(); await sleep(220);
+    out.order.size = names();
+    out.order.sizeLabel = sortBtn.textContent.trim();
+    sortBtn.click(); await sleep(220);
+    out.order.backLabel = sortBtn.textContent.trim();
+
+    /* 6) 单击只选中、不发读取；双击才打开（用 assetRead 计数当哨兵） */
+    const target = document.querySelectorAll('.md-cb-card')[2];
+    window.__reads = 0;
+    target.click();
+    await sleep(260);
+    out.click = {
+      sel: document.querySelectorAll('.md-cb-card.sel').length,
+      isTarget: target.classList.contains('sel'),
+      reads: window.__reads
+    };
+    target.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+    await sleep(500);
+    out.dbl = { reads: window.__reads };
+
+    /* 收尾：还回 mock，切回「全部」 */
+    window.openagiDesktop = savedDesk;
+    const allChip = document.querySelector('[data-md-cbf="all"]');
+    if (allChip) allChip.click();
+    return out;
+  });
+  check(dockUi.head && dockUi.head.inTabs && dockUi.head.sameRow &&
+    dockUi.head.h <= 32 && dockUi.head.hasSearch && dockUi.head.hasSort && dockUi.head.hasRefresh &&
+    dockUi.head.filtersInTabs === true,
+    '内容浏览器头部收成一行：筛选 / 搜索 / 排序 / 刷新同排，不再单独占一行',
+    JSON.stringify(dockUi.head));
+  const cnt = dockUi.counts || [];
+  check(cnt.length === 3 && cnt[0].k === 'all' && cnt[0].n === 5 &&
+    cnt[1].k === 'model' && cnt[1].n === 3 && cnt[2].k === 'level' && cnt[2].n === 2,
+    '三个筛选钮带计数：全部 5 / 模型 3 / 关卡 2',
+    JSON.stringify(cnt));
+  const cd = dockUi.card || {};
+  check(cd.btnN >= 2 && cd.sameLine && cd.actsPct <= 35 && cd.thumb === '52×52' && cd.h <= 120,
+    '卡片布局：缩略图 52、动作按钮同一行，动作行不超过卡片高度的 35%',
+    JSON.stringify(cd));
+  const lvd = dockUi.level || {};
+  check(lvd.borderW >= 2 && lvd.badge === '关卡' && lvd.plainBadge === false,
+    '关卡卡：左侧色条 + 缩略图角标「关卡」，普通模型卡没有角标',
+    JSON.stringify(lvd));
+  const od = dockUi.order || {};
+  check(od.nameLabel === '名称▾' && od.sizeLabel === '大小▾' && od.backLabel === '最近▾' &&
+    od.name[0] === '丙_头发.fbx' &&
+    od.size[0] === '乙_关卡.glb' && od.recent[0] === '甲_头模.glb',
+    '排序按钮在「最近 / 名称 / 大小」间循环，三种口径的首项都符合预期',
+    JSON.stringify({ name: od.name && od.name[0], size: od.size && od.size[0], recent: od.recent && od.recent[0] }));
+  check(dockUi.click && dockUi.click.sel === 1 && dockUi.click.isTarget && dockUi.click.reads === 0 &&
+    dockUi.dbl && dockUi.dbl.reads === 1,
+    '单击卡片只选中（不发读取请求），双击才真的去打开',
+    JSON.stringify({ click: dockUi.click, dbl: dockUi.dbl }));  }
+
 
   if (want('11.9c')) { /* 11.9c 批量独立重排：左栏勾选多个共用组件，一次把每个都切出自己的贴图。
    * 这一段先把两个对象重新指到同一张新图（共享关系是前提），再走真实点击。 */

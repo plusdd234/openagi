@@ -101,6 +101,9 @@
     dock: null, dockBody: null, dockOpen: false, dockLoading: false,
     dockAssets: null, dockErr: '', dockThumbs: Object.create(null), dockToken: 0,
     dockFilter: 'all', dockQuery: '',
+    /* 内容浏览器：排序口径与「当前高亮的那张卡」。
+     * 选中只影响视觉环与双击目标，不写文档、不改选择集。 */
+    dockSort: 'recent', dockSel: '',
     /* 基础体面板（M5）：形状 / 三向尺寸 / 段数；autoName 表示名字还是系统起的 */
     prim: { shape: 'box', size: [1, 1, 1], seg: 16 },
     /* 组件面板：只存「用户在上次面板里的选择」，参数本身由组件源定义。
@@ -1026,15 +1029,16 @@
       '    <div class="md-dock-tabs">',
       '      <button type="button" class="md-dock-tab" data-md-dock="toggle" id="mdDockTab" title="展开 / 收起内容浏览器">内容浏览器<i>▴</i></button>',
       '      <span class="md-dock-sub" id="mdDockSub">模型库</span>',
-      '      <div class="md-dock-acts">',
-      '        <button type="button" class="md-dock-mini" data-md-dock="refresh" title="重新读取模型库">刷新</button>',
+      '      <div class="md-dock-filters" id="mdDockFilters">',
+      '        <button type="button" class="md-dock-chip on" data-md-cbf="all">全部<em>0</em></button>',
+      '        <button type="button" class="md-dock-chip" data-md-cbf="model">模型<em>0</em></button>',
+      '        <button type="button" class="md-dock-chip" data-md-cbf="level">关卡<em>0</em></button>',
       '      </div>',
-      '    </div>',
-      '    <div class="md-dock-filters" id="mdDockFilters">',
-      '      <button type="button" class="md-dock-mini on" data-md-cbf="all">全部</button>',
-      '      <button type="button" class="md-dock-mini" data-md-cbf="model">模型</button>',
-      '      <button type="button" class="md-dock-mini" data-md-cbf="level">关卡</button>',
-      '      <input id="mdDockSearch" class="md-dock-search" type="search" autocomplete="off" spellcheck="false" placeholder="搜索名称">',
+      '      <input id="mdDockSearch" class="md-dock-search" type="search" autocomplete="off" spellcheck="false" placeholder="搜索名称…" title="按名称筛选（不发请求，纯前端过）">',
+      '      <div class="md-dock-acts">',
+      '        <button type="button" class="md-dock-mini" data-md-dock="sort" id="mdDockSort" title="切换排序：最近 / 名称 / 大小">最近<i>▾</i></button>',
+      '        <button type="button" class="md-dock-mini icon" data-md-dock="refresh" title="重新读取模型库">⟳</button>',
+      '      </div>',
       '    </div>',
       '    <div class="md-dock-body" id="mdDockBody"></div>',
       '  </div>',
@@ -1669,6 +1673,16 @@
   /* 双击大纲行名称 = 行内改名（Unreal / Blender 的通用手势） */
   function onDblClick(e) {
     var t = e.target;
+    /* 内容浏览器卡片：双击 = 打开。只认卡片本体 —— 按钮上的双击不该被
+     * 当成「打开」，否则连点两下「置于」会顺手把场景清空重载。 */
+    if (t && t.closest && !t.closest('button')) {
+      var cbCard = t.closest('[data-md-cb-id]');
+      if (cbCard) {
+        e.preventDefault();
+        openAssetById(cbCard.dataset.mdCbId);
+        return;
+      }
+    }
     var row = t && t.closest ? t.closest('#mdOutlineList [data-md-node]') : null;
     if (!row || !st.doc) return;
     if (t.closest('.md-oe, .md-ocaret')) return;
@@ -11173,7 +11187,9 @@
     /* 底部内容浏览器：收起时保持 26px 页签高度，展开后高度可拖 */
     wb.registerPanel({
       id: 'dock', title: '内容浏览器', el: dock,
-      axis: 'y', side: 'end', size: 198, min: 110, max: 460,
+      /* 高度放到 248：卡片改成「上两栏 + 底部动作行」之后一行占 ~110px，
+       * 198 只露一行半，滚动条一出来就看不清整行。 */
+      axis: 'y', side: 'end', size: 260, min: 140, max: 480,
       collapsedSize: 26, defVisible: false,
       visible: function () { return !!st.dockOpen; },
       setVisible: function (v) { setDock(!!v); }
@@ -11493,6 +11509,22 @@
         return;
       }
     }
+    /* 内容浏览器卡片本体不是按钮：单击 = 选中（视觉环），双击 = 打开。
+     * 这一支必须放在「统一往上找 button」之前，否则卡片点击会被当成
+     * 「没点到按钮」直接丢掉（下一行就是那个守卫）。 */
+    if (t && t.closest && !t.closest('button')) {
+      var cardEl = t.closest('[data-md-cb-id]');
+      if (cardEl) {
+        var cid = cardEl.dataset.mdCbId;
+        if (st.dockSel !== cid) {
+          st.dockSel = cid;
+          var prev = st.dockBody ? st.dockBody.querySelector('.md-cb-card.sel') : null;
+          if (prev && prev !== cardEl) prev.classList.remove('sel');
+          cardEl.classList.add('sel');
+        }
+        return;
+      }
+    }
     /* 按钮里有 SVG / span 时，e.target 是那个子节点 —— 必须往上找按钮，
      * 否则「点图标」永远点不到（竖条那六个工具按钮就踩过这个坑）。 */
     if (t && t.tagName !== 'BUTTON' && t.closest) t = t.closest('button');
@@ -11705,6 +11737,17 @@
     if (t.dataset.mdDock) {
       /* refresh 必须先展开：收起状态的按钮是隐藏的，这里只是兜底 */
       if (t.dataset.mdDock === 'refresh') { setDock(true); return; }
+      if (t.dataset.mdDock === 'sort') {
+        var at = 0;
+        for (var di = 0; di < DOCK_SORTS.length; di++) {
+          if (DOCK_SORTS[di][0] === st.dockSort) at = di;
+        }
+        var nx = DOCK_SORTS[(at + 1) % DOCK_SORTS.length];
+        st.dockSort = nx[0];
+        paintDock();
+        setStatus('内容浏览器排序：' + nx[1]);
+        return;
+      }
       setDock(!st.dockOpen);
       return;
     }
@@ -14302,34 +14345,58 @@
       });
     return true;
   }
+  /* 相对时间：绝对日期在「最近用过哪个」这个问题上没有信息量。 */
+  function dockTimeLabel(ms) {
+    var t = Number(ms) || 0;
+    if (!t) return '';
+    var days = Math.floor((Date.now() - t) / 86400000);
+    if (days <= 0) return '今天';
+    if (days === 1) return '昨天';
+    if (days < 30) return days + ' 天前';
+    var d = new Date(t);
+    return (d.getMonth() + 1) + '月' + d.getDate() + '日';
+  }
+  function dockSizeLabel(n) {
+    var b = Number(n) || 0;
+    if (!b) return '';
+    if (b < 1024) return b + ' B';
+    if (b < 1048576) return Math.round(b / 1024) + ' KB';
+    return (b / 1048576).toFixed(b < 10485760 ? 1 : 0) + ' MB';
+  }
   function dockAssetHtml(a) {
     var th = st.dockThumbs[a.id];
     var ext = String(a.ext || '').toLowerCase();
     var editable = CB_EXTS[ext] === 1;
     var lv = isLevelAsset(a);
-    var meta = [];
-    if (lv) {
-      meta.push('关卡' + (a.nodeCount ? ' · ' + a.nodeCount + ' 个对象' : ''));
-    }
-    if (a.updated) { try { meta.push(new Date(a.updated).toLocaleDateString()); } catch (e) {} }
-    if (a.size) meta.push((a.size / 1024).toFixed(0) + ' KB');
+    /* 元信息压成一行：类型 · [对象数] · 体量 · 时间。
+     * 关卡报对象数是它区别于普通模型的关键信息，其它一律不占位。 */
+    var meta = [String(ext || 'file').toUpperCase()];
+    if (lv && a.nodeCount) meta.push(a.nodeCount + ' 个对象');
+    var sz = dockSizeLabel(a.size); if (sz) meta.push(sz);
+    var tl = dockTimeLabel(a.updated || a.created); if (tl) meta.push(tl);
     var acts = editable
       ? '<div class="md-cb-acts">' +
         '<button type="button" class="md-cb-btn" data-md-cb-place="' + esc(a.id) + '" title="' +
           (lv ? '把这一关追加到当前场景（保留关卡分组）' : '追加到当前场景') + '">置于</button>' +
         '<button type="button" class="md-cb-btn primary" data-md-cb-open="' + esc(a.id) + '" title="' +
-          (lv ? '清空场景并打开这一关' : '清空场景并载入这个模型') + '">打开</button>' +
+          (lv ? '清空场景并打开这一关' : '清空场景并载入这个模型') + '（双击卡片同效）">打开</button>' +
         (lv ? '<button type="button" class="md-cb-btn" data-md-cb-rename="' + esc(a.id) + '"' +
           ' title="改这一关的名字：库里资产名与当前场景的关卡名一起改，否则两边对不上">改名</button>' : '') +
         (lv ? '<button type="button" class="md-cb-btn del" data-md-cb-del="' + esc(a.id) + '"' +
           ' title="从模型库删掉这份关卡存档（进回收站，可还原）；场景里那一关与对象不受影响">删除</button>' : '') +
       '</div>'
-      : '<div class="md-cb-acts"><span class="md-cb-tag" title="暂只支持 GLB / GLTF / OBJ">暂不支持 ' + esc(ext.toUpperCase() || '该格式') + '</span></div>';
-    return '<article class="md-cb-card' + (lv ? ' md-cb-level' : '') + '" data-md-cb-id="' + esc(a.id) + '">' +
-      '<div class="md-cb-thumb" data-md-cb-thumb="' + esc(a.id) + '">' +
-        (th ? '<img alt="" src="' + esc(th) + '">' : '<span>' + (lv ? '关卡' : 'GLB') + '</span>') + '</div>' +
-      '<div class="md-cb-meta"><b title="' + esc(a.name) + '">' + esc(a.name) + '</b>' +
-        '<span>' + (lv ? '<i class="md-cb-kind">关卡</i>' : '') + esc(meta.join(' · ')) + '</span></div>' + acts + '</article>';
+      : '<div class="md-cb-acts"><span class="md-cb-tag" title="建模内核只读 GLB / GLTF / OBJ / FBX，其它格式能存在库里但打不开">' +
+        '不支持 ' + esc(ext.toUpperCase() || '该格式') + '</span></div>';
+    return '<article class="md-cb-card' + (lv ? ' md-cb-level' : '') +
+        (st.dockSel === a.id ? ' sel' : '') + '" data-md-cb-id="' + esc(a.id) + '">' +
+      '<div class="md-cb-top">' +
+        '<div class="md-cb-thumb" data-md-cb-thumb="' + esc(a.id) + '">' +
+          (th ? '<img alt="" src="' + esc(th) + '">' : '<span>' + (lv ? 'LV' : (ext || '—').toUpperCase().slice(0, 3)) + '</span>') +
+          (lv ? '<i class="md-cb-badge">关卡</i>' : '') +
+        '</div>' +
+        '<div class="md-cb-meta"><b title="' + esc(a.name) + '">' + esc(a.name) + '</b>' +
+          '<span title="' + esc(meta.join(' · ')) + '">' + esc(meta.join(' · ')) + '</span></div>' +
+      '</div>' + acts + '</article>';
   }
 
   /* 内容浏览器只做「列出 + 筛 + 开」：过滤是纯前端，不重新读资产库，
@@ -14337,7 +14404,7 @@
   function dockVisibleAssets() {
     var list = st.dockAssets || [];
     var q = String(st.dockQuery || '').trim().toLowerCase();
-    return list.filter(function (a) {
+    var shown = list.filter(function (a) {
       var lv = isLevelAsset(a);
       if (st.dockFilter === 'level' && !lv) return false;
       if (st.dockFilter === 'model' && lv) return false;
@@ -14347,6 +14414,25 @@
       }
       return true;
     });
+    return dockSorted(shown);
+  }
+  /* 排序口径：最近（默认，按 updated / created）/ 名称（中文按拼音） / 大小（大到小）。
+   * 一律返回副本，不动 st.dockAssets 本身 —— 那是库的原始顺序。 */
+  var DOCK_SORTS = [['recent', '最近'], ['name', '名称'], ['size', '大小']];
+  function dockSorted(list) {
+    var out = (list || []).slice();
+    if (st.dockSort === 'name') {
+      out.sort(function (a, b) {
+        return String(a.name || '').localeCompare(String(b.name || ''), 'zh-Hans-CN');
+      });
+    } else if (st.dockSort === 'size') {
+      out.sort(function (a, b) { return (Number(b.size) || 0) - (Number(a.size) || 0); });
+    } else {
+      out.sort(function (a, b) {
+        return (Number(b.updated || b.created) || 0) - (Number(a.updated || a.created) || 0);
+      });
+    }
+    return out;
   }
 
   function paintDock() {
@@ -14354,16 +14440,36 @@
     var d = deskApi();
     var body;
     var shown = dockVisibleAssets();
+    /* 三个筛选钮上的数字：全部 / 模型 / 关卡。空库时也照实显示 0，
+     * 比藏起来干净 —— 用户能分清「没有」和「坏了」。 */
+    var allA = st.dockAssets || [];
+    var nLevel = 0;
+    allA.forEach(function (a) { if (isLevelAsset(a)) nLevel++; });
+    var counts = { all: allA.length, model: allA.length - nLevel, level: nLevel };
+    var chips = document.querySelectorAll('[data-md-cbf]');
+    for (var ci = 0; ci < chips.length; ci++) {
+      var em = chips[ci].querySelector('em');
+      if (em) em.textContent = String(counts[chips[ci].dataset.mdCbf] || 0);
+    }
     if (!d) body = '<div class="md-cb-empty">网页版没有模型库。桌面端保存的模型会出现在这里。</div>';
     else if (st.dockLoading) body = '<div class="md-cb-empty">正在读取模型库…</div>';
     else if (st.dockErr) body = '<div class="md-cb-empty err">' + esc(st.dockErr) + '</div>';
     else if (!st.dockAssets) body = '<div class="md-cb-empty">展开「内容浏览器」以读取模型库。</div>';
-    else if (!st.dockAssets.length) {
+    else if (!allA.length) {
       body = '<div class="md-cb-empty">模型库里还没有模型。先在视口里建一个，再「保存 GLB」；<br>关卡面板里每一关都有「保存关卡」。</div>';
     } else if (!shown.length) {
       body = '<div class="md-cb-empty">没有匹配的资产。换个关键词，或切回「全部」。</div>';
     } else body = '<div class="md-cb-grid">' + shown.map(dockAssetHtml).join('') + '</div>';
     st.dockBody.innerHTML = body;
+    var sortBtn = $('mdDockSort');
+    if (sortBtn) {
+      var lbl = '最近';
+      for (var si = 0; si < DOCK_SORTS.length; si++) {
+        if (DOCK_SORTS[si][0] === st.dockSort) lbl = DOCK_SORTS[si][1];
+      }
+      sortBtn.innerHTML = esc(lbl) + '<i>▾</i>';
+      sortBtn.title = '排序：' + lbl + '（点一下换一种）';
+    }
     var sub = $('mdDockSub');
     if (sub) {
       if (!d) sub.textContent = '不可用';
@@ -14410,7 +14516,10 @@
         var boxes = st.dockBody.querySelectorAll('[data-md-cb-thumb]');
         for (var i = 0; i < boxes.length; i++) {
           if (boxes[i].dataset.mdCbThumb !== a.id) continue;
+          /* 只换掉占位文字，角标（关卡）留着 —— 整块 innerHTML 重写会把角标一起抹掉 */
+          var badge = boxes[i].querySelector('.md-cb-badge');
           boxes[i].innerHTML = '<img alt="" src="' + esc(t.dataURL) + '">';
+          if (badge) boxes[i].appendChild(badge);
         }
       }).catch(function () {});
     });

@@ -5764,6 +5764,146 @@ label.md-pb-tbtn:focus-visible { outline: 1px solid #b9d6f2; outline-offset: 1px
   border-color: #e8b0ab; background: rgba(201,52,42,.1); color: #b02015;
 }
 .md-app .md-asktext-b.primary.danger:hover { background: rgba(201,52,42,.16); }
+
+/* ============================================================
+ * §28 内容浏览器（底部 dock）重做
+ *
+ * 旧卡片是「缩略图 + 竖排按钮堆」：4 个按钮竖着排要占 89px，
+ * 而卡片只有 103px 高 —— 动作区吃掉整张卡，名字被压成一截，
+ * 缩略图也被挤到 40px。这里改成「上两栏（缩略图 + 名称/元信息）+
+ * 底部一行动作」，高度还回去给内容；筛选里加计数，搜索旁边加排序。
+ *
+ * 全部用 .md-app 前缀 + 放在文件末尾：这一节之前有四五层历史覆盖，
+ * 靠源码顺序赢，不去改那些老规则。
+ * ============================================================ */
+
+/* --- 头部一行：页签 / 计数 / 筛选 / 搜索 / 排序 / 刷新 --- */
+.md-app .md-dock { flex: 0 0 28px; }
+.md-app .md-dock.on { flex-basis: 260px; }
+.md-app .md-dock-tabs {
+  flex: 0 0 28px; height: 28px; gap: 6px; padding: 0 10px;
+  background: linear-gradient(180deg, #fbfcfd 0%, #f6f7f9 100%);
+  border-bottom: 1px solid var(--md-line);
+}
+.md-app .md-dock-tab {
+  height: 21px; padding: 0 10px; border-radius: 4px;
+  border: 1px solid transparent; background: transparent;
+  color: #4a5058; font-size: 11px;
+}
+.md-app .md-dock-tab:hover { background: #eef1f4; color: #1f2328; }
+.md-app .md-dock-tab.on {
+  background: #fff; border-color: #d9dde3; color: #1f2328; font-weight: 600;
+  box-shadow: 0 1px 2px rgba(16, 24, 40, .06);
+}
+.md-app .md-dock-sub { font-size: 10px; color: #8a9098; white-space: nowrap; }
+
+.md-app .md-dock-filters {
+  flex: 0 0 auto; display: none; align-items: center; gap: 2px;
+  margin-left: 4px; padding: 0; background: none; border: 0;
+}
+.md-app .md-dock.on .md-dock-filters { display: flex; }
+.md-app .md-dock-chip {
+  display: inline-flex; align-items: center; gap: 5px; height: 21px; padding: 0 9px;
+  border: 1px solid transparent; border-radius: 999px; background: transparent;
+  color: #5a6068; font: inherit; font-size: 10.5px; cursor: pointer; white-space: nowrap;
+  transition: background .13s, border-color .13s, color .13s;
+}
+.md-app .md-dock-chip > em {
+  font-style: normal; font-size: 9.5px; color: #9aa0a8; min-width: 12px; text-align: center;
+}
+.md-app .md-dock-chip:hover { background: #eef1f4; color: #1f2328; }
+.md-app .md-dock-chip.on {
+  background: #fff; border-color: #d9dde3; color: #1f2328; font-weight: 600;
+  box-shadow: 0 1px 2px rgba(16, 24, 40, .06);
+}
+.md-app .md-dock-chip.on > em { color: #3d8ee0; font-weight: 600; }
+
+.md-app .md-dock-search {
+  margin-left: auto; width: 148px; height: 21px; padding: 0 8px;
+  border: 1px solid #e3e6ea; border-radius: 4px; background: #fff;
+  font: inherit; font-size: 10.5px; color: #2a2f36;
+  transition: width .16s ease, border-color .13s, box-shadow .13s;
+}
+.md-app .md-dock-search::placeholder { color: #a8aeb6; }
+.md-app .md-dock-search:focus {
+  width: 200px; border-color: #7db3e6; outline: 0;
+  box-shadow: 0 0 0 2px rgba(43, 124, 211, .10);
+}
+.md-app .md-dock-acts { margin-left: 0; display: flex; align-items: center; gap: 4px; }
+.md-app .md-dock:not(.on) .md-dock-acts { display: none; }
+.md-app .md-dock-mini { height: 21px; padding: 0 8px; font-size: 10.5px; border-radius: 4px; }
+.md-app .md-dock-mini > i { font-style: normal; margin-left: 4px; font-size: 8px; color: #8a9098; }
+.md-app .md-dock-mini.icon { width: 24px; padding: 0; font-size: 13px; line-height: 1; }
+
+/* --- 网格与卡片 --- */
+.md-app .md-dock-body { background: #f3f5f7; padding: 8px; }
+.md-app .md-cb-grid {
+  display: grid; gap: 8px; padding: 0; margin: 0;
+  grid-template-columns: repeat(auto-fill, minmax(236px, 1fr));
+}
+.md-app .md-cb-card {
+  display: grid; gap: 7px; padding: 8px;
+  border: 1px solid #e3e6ea; border-radius: 6px; background: #fff;
+  cursor: pointer;
+  transition: border-color .13s, box-shadow .13s, background .13s;
+}
+.md-app .md-cb-card:hover { border-color: #b9d3ee; box-shadow: 0 2px 10px rgba(16, 24, 40, .08); }
+.md-app .md-cb-card.sel {
+  border-color: #3d8ee0;
+  box-shadow: 0 0 0 1px rgba(61, 142, 224, .35), 0 2px 10px rgba(16, 24, 40, .08);
+}
+.md-app .md-cb-card.md-cb-level { border-left: 2px solid #e0a64a; }
+
+.md-app .md-cb-top { display: flex; align-items: flex-start; gap: 9px; min-width: 0; }
+.md-app .md-cb-thumb {
+  position: relative; flex: 0 0 52px; width: 52px; height: 52px;
+  display: grid; place-items: center; overflow: hidden;
+  border: 1px solid #e3e6ea; border-radius: 5px; background: #fbfcfd;
+}
+.md-app .md-cb-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.md-app .md-cb-thumb > span {
+  font-size: 9.5px; letter-spacing: .06em; color: #9aa0a8; font-weight: 700;
+}
+.md-app .md-cb-badge {
+  position: absolute; left: 0; right: 0; bottom: 0;
+  font-style: normal; font-size: 8.5px; line-height: 14px; text-align: center;
+  color: #8a5a00; background: rgba(240, 192, 122, .92);
+}
+.md-app .md-cb-meta { display: grid; gap: 3px; min-width: 0; flex: 1 1 auto; }
+.md-app .md-cb-meta > b {
+  font-size: 11px; font-weight: 600; line-height: 1.35; color: #1f2328;
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2;
+  overflow: hidden; word-break: break-all;
+}
+.md-app .md-cb-meta > span {
+  font-size: 9.5px; color: #8a9098;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+
+/* 动作行横排：每个 ~46px，四个也塞得下；不再竖着堆成半张卡 */
+.md-app .md-cb-acts {
+  display: flex; flex-direction: row; flex-wrap: nowrap;
+  gap: 4px; min-width: 0; flex: 0 0 auto;
+}
+/* 旧规则里有 .md-cb-acts { flex-direction: column }，特异性比这里低但同样生效过，
+   必须显式写成 row（实测漏掉这一条时动作区高 46px，占掉卡片 27% 高度）。 */
+.md-app .md-cb-btn {
+  flex: 1 1 auto; min-width: 0; height: 21px; padding: 0 4px;
+  border: 1px solid #e3e6ea; border-radius: 4px; background: #fff;
+  color: #4a5058; font: inherit; font-size: 10px; cursor: pointer;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  transition: var(--md-t);
+}
+.md-app .md-cb-btn:hover { background: #f2f6fb; border-color: #b9d3ee; color: #1f2328; }
+.md-app .md-cb-btn.primary {
+  background: #3d8ee0; border-color: #2b7cd3; color: #fff; font-weight: 600;
+}
+.md-app .md-cb-btn.primary:hover { background: #2b7cd3; border-color: #2268b8; }
+.md-app .md-cb-btn.del { color: #a05050; }
+.md-app .md-cb-btn.del:hover { background: #fdf1f0; border-color: #e8b0ab; color: #b02015; }
+.md-app .md-cb-tag { font-size: 9.5px; color: #9aa0a8; padding: 3px 0; }
+.md-app .md-cb-empty { padding: 18px 12px; font-size: 10.5px; line-height: 1.7; color: #8a9098; }
+
 /* 关卡卡片上的「删除」：比「置于 / 打开」轻一档，不抢主按钮，但悬停要变红 */
 .md-cb-btn.del { color: #8a4040; }
 .md-cb-btn.del:hover { background: #fdf1f0; border-color: #e8b0ab; color: #b02015; }
