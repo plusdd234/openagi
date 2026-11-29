@@ -327,6 +327,7 @@
   function setBoneStyle(patch) {
     savePrefs(patch);
     if (st.showBones) refreshRigOverlay();
+    syncBoneDialog();       /* 浮层开着时把滑杆 / 色板 / 读数一起刷成新值 */
     requestRender(0);
   }
   function setBoneColor(hex) {
@@ -358,6 +359,120 @@
       if (inp.parentNode) inp.parentNode.removeChild(inp);
     });
     inp.click();
+  }
+  /* ---------- 骨骼外观页（显示 → 骨骼外观…） ----------
+   * 独立浮层，把显隐 / 颜色 / 大小 / 不透明度收在一处，右侧一块同色预览。
+   * 只改偏好、不写文档，所以这里没有「确定 / 取消」：每个控件都即时生效，
+   * 关掉浮层只是收起页面，不回滚（跟偏好设置页的语义一致）。 */
+  var BONE_SWATCHES = [
+    ['#000000', '黑'],
+    ['#3f3f46', '深灰'],
+    ['#ffffff', '白'],
+    ['#e0a64a', '橙'],
+    ['#38bdf8', '青']
+  ];
+  function boneDialogHtml() {
+    var BS = boneStyle();
+    var swatches = BONE_SWATCHES.map(function (s) {
+      return '<button type="button" class="md-bone-sw' + (BS.color === s[0] ? ' on' : '') + '"' +
+        ' data-md-bone="color" data-md-bone-c="' + s[0] + '" title="' + s[1] + '（' + s[0] + '）"' +
+        ' style="--sw:' + s[0] + '"><i></i><em>' + s[1] + '</em></button>';
+    }).join('');
+    var rows = [
+      '<div class="md-bone-row"><span class="md-bone-k">显示</span>' +
+      '<button type="button" class="md-bone-tg' + (st.showBones ? ' on' : '') + '" data-md-bone="toggle"' +
+      ' aria-pressed="' + (st.showBones ? 'true' : 'false') + '"><i></i><b>' +
+      (st.showBones ? '显示中' : '已隐藏') + '</b></button>' +
+      '<em class="md-bone-tip">只收起叠加层，骨架与权重数据不动</em></div>',
+      '<div class="md-bone-row"><span class="md-bone-k">颜色</span>' +
+      '<div class="md-bone-sws">' + swatches +
+      '<button type="button" class="md-bone-sw md-bone-sw-custom" data-md-bone="pick"' +
+      ' title="系统取色器"><i></i><em>自定义</em></button></div>' +
+      '<b class="md-bone-v" data-md-bone-v="hex">' + BS.color + '</b></div>',
+      '<div class="md-bone-row"><span class="md-bone-k">大小</span>' +
+      '<input type="range" min="0.4" max="2.5" step="0.1" value="' + BS.scale + '" data-md-bone="scale">' +
+      '<b class="md-bone-v" data-md-bone-v="scale">×' + BS.scale.toFixed(1) + '</b></div>',
+      '<div class="md-bone-row"><span class="md-bone-k">不透明度</span>' +
+      '<input type="range" min="5" max="100" step="5" value="' + Math.round(BS.opacity * 100) + '" data-md-bone="opacity">' +
+      '<b class="md-bone-v" data-md-bone-v="opacity">' + Math.round(BS.opacity * 100) + '%</b></div>'
+    ].join('');
+    /* 预览：一根球 + 一段空心锥 + 子关节球，跟视口同一套配色变量，
+     * 不用真的截图就能看出「调黑到什么程度」「80% 到底多透」。 */
+    var prev = [
+      '<svg class="md-bone-prev" viewBox="0 0 168 96" fill="none" aria-hidden="true">',
+      '<g stroke="var(--bc)" opacity="var(--bo)" stroke-width="1.4">',
+      /* 关节 = 两个正交环（竖直圆 + 水平扁椭圆）；骨 = 四棱锥（两条外棱 + 一条中棱 + 口沿） */
+      '<circle cx="30" cy="48" r="11"/>',
+      '<ellipse cx="30" cy="48" rx="11" ry="4"/>',
+      '<ellipse cx="41" cy="48" rx="3.4" ry="6"/>',
+      '<path d="M41 42 L120 48 L41 54"/>',
+      '<path d="M41 48 L120 48"/>',
+      '<circle cx="132" cy="48" r="7"/>',
+      '<ellipse cx="132" cy="48" rx="7" ry="2.6"/>',
+      '</g></svg>',
+      '<div class="md-bone-prev-cap">预览 · 双环关节 + 四棱锥骨（当前颜色 / 透明度）</div>'
+    ].join('');
+    return [
+      '<div class="md-ov-head"><b>骨骼外观</b>',
+      '<span class="md-ov-sub">显隐 / 颜色 / 大小 / 不透明度 · 改动即时生效，只存本机偏好</span>',
+      '<button type="button" class="md-ov-x" data-md-act="close-overlay">×</button></div>',
+      '<div class="md-ov-body"><div class="md-bone" style="--bc:' + BS.color + ';--bo:' + BS.opacity + '">',
+      '<div class="md-bone-main">' + rows,
+      '<div class="md-bone-acts">',
+      '<button type="button" class="md-wide" data-md-act="bone-reset">恢复默认（黑 / 标准 / 80%）</button>',
+      '</div></div>',
+      '<div class="md-bone-side">' + prev +
+      '<div class="md-note">改的是<strong>显示偏好</strong>，不进文档、不影响导出；' +
+      '换模型、撤销、存盘都不会把它改回去。高亮球固定比骨头实 0.2 一档，' +
+      '调到 40% 以下也点得准当前关节。</div></div>',
+      '</div></div>'
+    ].join('');
+  }
+  /* 只刷值，不重建 DOM：滑杆正在拖的时候重建会掉焦点、手感全无。 */
+  function syncBoneDialog() {
+    if (!st.overlay) return false;
+    var box = st.overlay.querySelector('.md-bone');
+    if (!box) return false;
+    var BS = boneStyle();
+    box.style.setProperty('--bc', BS.color);
+    box.style.setProperty('--bo', String(BS.opacity));
+    var sws = box.querySelectorAll('[data-md-bone="color"]');
+    for (var i = 0; i < sws.length; i++) {
+      sws[i].classList.toggle('on', String(sws[i].dataset.mdBoneC || '').toLowerCase() === BS.color);
+    }
+    var tg = box.querySelector('[data-md-bone="toggle"]');
+    if (tg) {
+      tg.classList.toggle('on', !!st.showBones);
+      tg.setAttribute('aria-pressed', st.showBones ? 'true' : 'false');
+      var tb = tg.querySelector('b');
+      if (tb) tb.textContent = st.showBones ? '显示中' : '已隐藏';
+    }
+    var sc = box.querySelector('[data-md-bone="scale"]');
+    if (sc && document.activeElement !== sc) sc.value = String(BS.scale);
+    var scv = box.querySelector('[data-md-bone-v="scale"]');
+    if (scv) {
+      scv.textContent = '×' + BS.scale.toFixed(1) +
+        (BS.scale < 0.95 ? ' 偏小' : BS.scale > 1.05 ? ' 偏大' : ' 标准');
+    }
+    var op = box.querySelector('[data-md-bone="opacity"]');
+    if (op && document.activeElement !== op) op.value = String(Math.round(BS.opacity * 100));
+    var opv = box.querySelector('[data-md-bone-v="opacity"]');
+    if (opv) opv.textContent = Math.round(BS.opacity * 100) + '%';
+    var hex = box.querySelector('[data-md-bone-v="hex"]');
+    if (hex) hex.textContent = BS.color;
+    return true;
+  }
+  function openBoneAppearance() {
+    var BS = boneStyle();
+    overlayShow(boneDialogHtml(), 'bone');
+    syncBoneDialog();
+    setStatus('骨骼外观：' + (st.showBones ? '显示中' : '已隐藏') + ' · ' + BS.color +
+      ' · ×' + BS.scale.toFixed(1) + ' · ' + Math.round(BS.opacity * 100) + '%');
+    return true;
+  }
+  function resetBoneAppearance() {
+    setBoneStyle({ boneColor: '#000000', boneScale: 1, boneOpacity: 0.8 });
+    setStatus('骨骼外观已恢复默认（黑色 / 标准 / 80%）');
   }
   function toneConst(kind) {
     if (kind === 'none') return THREE.NoToneMapping;
@@ -2622,6 +2737,22 @@
 
   /* ---------- 视口叠加：骨骼线 + 关节 + 单骨热力图 ---------- */
 
+  /* 一个关节画成两个正交圆环：XY 平面（竖直）+ XZ 平面（水平）。
+   * 端点直接写进 out（float 数组），调用方把所有关节并成一条 LineSegments ——
+   * 关节再多也只有一次 draw call，且线数比球面网格少一个数量级。 */
+  var BONE_RING_SEG = 32;
+  function pushBoneRings(out, c, r) {
+    for (var k = 0; k < BONE_RING_SEG; k++) {
+      var a0 = k / BONE_RING_SEG * Math.PI * 2;
+      var a1 = (k + 1) / BONE_RING_SEG * Math.PI * 2;
+      var c0 = Math.cos(a0), s0 = Math.sin(a0), c1 = Math.cos(a1), s1 = Math.sin(a1);
+      /* 竖直环（绕 Z）：x / y 变，z 不变 */
+      out.push(c[0] + c0 * r, c[1] + s0 * r, c[2], c[0] + c1 * r, c[1] + s1 * r, c[2]);
+      /* 水平环（绕 Y）：x / z 变，y 不变 */
+      out.push(c[0] + c0 * r, c[1], c[2] + s0 * r, c[0] + c1 * r, c[1], c[2] + s1 * r);
+    }
+  }
+
   function dropOverlay(obj) {
     if (!obj) return;
     if (obj.parent) obj.parent.remove(obj);
@@ -2708,15 +2839,26 @@
     var g = new THREE.Group();
     g.userData.mdPart = 'rigov';
 
-    /* 空心线框：球只画经纬线、锥只画侧棱与口沿，模型和骨头互相不挡视线。
+    /* 关节半径：根关节大 1.3 倍，其余统一。锥的两端都要按「各自那一端的球」退让，
+     * 所以抽成函数，球与锥共用同一套尺寸，不各写一份。 */
+    function jointRadius(i) {
+      var jt = joints[i];
+      return (jt && (jt.parent == null || jt.parent < 0)) ? rBall * 1.3 : rBall;
+    }
+
+    /* 空心线框，尽量少挡模型：
+     * 1) 锥是四棱锥（radialSegments = 4）—— 三角面从 10 个降到 4 个、线从三十条降到十几条，
+     *    形态反而更接近常规软件的骨形；openEnded 保住「只有侧棱 + 口沿」，封底会让底盖的
+     *    三角扇形在关节处糊成一团。
+     * 2) 球只剩两个正交圆环（见 pushBoneRings）—— 12×8 网格球要画一百多条线，
+     *    两个环不到九十条，任何角度都读得成球，又不会在网格上盖出一层网。
+     * 3) 线宽在 WebGL 里普遍只有 1px，所以靠不透明度而不是线粗来抢可读性。
      *
-     * 三个取舍：
-     * 1) 锥用 openEnded —— 底面若是封的，wireframe 会把底盖的三角扇形也画出来，
-     *    在关节处糊成一团；开口就只剩「锥尖到口沿的侧棱 + 口沿圈」，正是要的形态。
-     * 2) 球降到 12×8 段 —— 线框看不出曲面，段数越高越像一坨线球；12×8 已经能读成球。
-     * 3) 线宽在 WebGL 里普遍只有 1px，所以靠不透明度而不是线粗来抢可读性（0.9）。 */
+     * 锥与球必须严格接上：锥底从父关节球体内 85% 半径处起，锥尖扎进子关节球体内 85% 半径处。
+     * 两端都在球里，线框在球面上必然相交，中间不会出现缝隙 —— 之前按「骨长 × 0.86 居中放」
+     * 算，球半径小的时候锥尖会停在球外，看起来就是父子骨断了一截。 */
     if (bones.length) {
-      var coneGeo = new THREE.ConeGeometry(1, 1, 10, 1, true);
+      var coneGeo = new THREE.ConeGeometry(1, 1, 4, 1, true);
       var coneMat = new THREE.MeshBasicMaterial({
         color: boneCol, transparent: true, opacity: boneOp, wireframe: true,
         depthTest: false, side: THREE.DoubleSide
@@ -2724,11 +2866,15 @@
       var cones = new THREE.InstancedMesh(coneGeo, coneMat, bones.length);
       cones.frustumCulled = false;
       bones.forEach(function (b, k) {
-        var h = b.len * 0.86;
+        var startOff = jointRadius(b.from) * 0.85;          /* 从父球里起步 */
+        var endIn = jointRadius(b.to) * 0.85;               /* 锥尖扎进子球 */
+        /* 骨太短（子骨紧贴父骨）时锥会算成负长：压到骨长的 8%，退化成一小段连接 */
+        var h = Math.max(b.len - startOff - endIn, b.len * 0.08);
+        startOff = Math.min(startOff, Math.max(b.len - h, 0));
         var r = Math.min(rCone, b.len * 0.22);   /* 短骨长出细锥，不粗过关节点球 */
         q.setFromUnitVectors(up, b.dir);
         pos.set(pts[b.from][0], pts[b.from][1], pts[b.from][2])
-          .addScaledVector(b.dir, rBall * 0.55 + h / 2);
+          .addScaledVector(b.dir, startOff + h / 2);
         scl.set(r, h, r);
         m4.compose(pos, q, scl);
         cones.setMatrixAt(k, m4);
@@ -2737,33 +2883,38 @@
       g.add(cones);
     }
 
-    var ballGeo = new THREE.SphereGeometry(1, 12, 8);
-    var ballMat = new THREE.MeshBasicMaterial({
-      color: boneCol, transparent: true, opacity: boneOp, wireframe: true, depthTest: false
-    });
-    var balls = new THREE.InstancedMesh(ballGeo, ballMat, pts.length);
-    balls.frustumCulled = false;
-    q.identity();
+    /* 关节：所有关节的两颗圆环并成一条 LineSegments（一次 draw call）。 */
+    var ringPos = [];
     pts.forEach(function (p, i) {
-      var isRoot = joints[i] && (joints[i].parent == null || joints[i].parent < 0);
-      var r = isRoot ? rBall * 1.3 : rBall;   /* 根关节大一号，层级起点一眼可辨 */
-      pos.set(p[0], p[1], p[2]);
-      scl.set(r, r, r);
-      m4.compose(pos, q, scl);
-      balls.setMatrixAt(i, m4);
+      pushBoneRings(ringPos, p, jointRadius(i));   /* 与锥共用自己的那一份半径，接缝不会对不上 */
     });
-    balls.instanceMatrix.needsUpdate = true;
+    var ballGeo = new THREE.BufferGeometry();
+    ballGeo.setAttribute('position', new THREE.Float32BufferAttribute(ringPos, 3));
+    var balls = new THREE.LineSegments(ballGeo, new THREE.LineBasicMaterial({
+      color: boneCol, transparent: true, opacity: boneOp, depthTest: false
+    }));
+    balls.frustumCulled = false;
+    balls.userData.mdBonePart = 'joints';
+    balls.userData.mdBoneRingSeg = BONE_RING_SEG;
+    balls.userData.mdBoneRingCount = 2;
+    balls.userData.mdBoneRadius = rBall;
     g.add(balls);
 
-    /* 当前关节：蓝色线框球再套一圈把它圈住，颜色与半径同时变，不靠「填充 vs 线框」区分。
-     * 线框下如果只改颜色，蓝球会和金色线球叠在一起分不出来，所以半径放大到 1.35 倍。 */
+    /* 当前关节：同款两颗蓝环再套一圈把它圈住。线框下只改颜色会和金环叠在一起分不清，
+     * 所以半径同时放大到 1.35 倍。 */
     var j = rigJoint(R.skel);
     if (j >= 0 && pts[j]) {
-      var hiBall = new THREE.Mesh(ballGeo, new THREE.MeshBasicMaterial({
-        color: hiCol, transparent: true, opacity: hiOp, wireframe: true, depthTest: false
+      var hiPos = [];
+      pushBoneRings(hiPos, pts[j], rBall * 1.35);
+      var hiGeo = new THREE.BufferGeometry();
+      hiGeo.setAttribute('position', new THREE.Float32BufferAttribute(hiPos, 3));
+      var hiBall = new THREE.LineSegments(hiGeo, new THREE.LineBasicMaterial({
+        color: hiCol, transparent: true, opacity: hiOp, depthTest: false
       }));
-      hiBall.scale.setScalar(rBall * 1.35);
-      hiBall.position.set(pts[j][0], pts[j][1], pts[j][2]);
+      hiBall.frustumCulled = false;
+      hiBall.userData.mdBonePart = 'active';
+      hiBall.userData.mdBoneRingSeg = BONE_RING_SEG;
+      hiBall.userData.mdBoneRingCount = 2;
       g.add(hiBall);
     }
 
@@ -2783,6 +2934,7 @@
     }
     requestRender(0);
     setStatus(st.showBones ? '骨架已显示' : '骨架已隐藏');
+    syncBoneDialog();
   }
 
   function refreshWeightHeat() {
@@ -9769,6 +9921,9 @@
   function onInput(e) {
     var el = e.target;
     if (!el || el.tagName !== 'INPUT') return;
+    /* 骨骼外观页两个滑杆：拖的过程中就重画（不攒到松手），读数由 syncBoneDialog 刷 */
+    if (el.dataset && el.dataset.mdBone === 'scale') { setBoneStyle({ boneScale: Number(el.value) }); return; }
+    if (el.dataset && el.dataset.mdBone === 'opacity') { setBoneStyle({ boneOpacity: Number(el.value) / 100 }); return; }
     if (el.id === 'mdOutlineSearch') {
       st.outlineQuery = el.value;
       paintOutline();
@@ -10827,26 +10982,9 @@
       { t: '显示 / 隐藏栅格', c: 'grid' },
       { t: '显示 / 隐藏骨骼', c: 'bones', on: function () { return !!st.showBones; } },
       { sep: 1 },
-      /* 骨骼显示效果：颜色与尺寸。默认黑色（Maya 的关节也是深色线框）；
-       * 视口是深灰底，嫌不显眼就在同一组里换，不用改代码。 */
-      { t: '骨骼颜色：黑色（默认）', c: 'boneColor:#000000', pal: false, on: function () { return boneStyle().color === '#000000'; } },
-      { t: '骨骼颜色：深灰', c: 'boneColor:#3f3f46', pal: false, on: function () { return boneStyle().color === '#3f3f46'; } },
-      { t: '骨骼颜色：白色', c: 'boneColor:#ffffff', pal: false, on: function () { return boneStyle().color === '#ffffff'; } },
-      { t: '骨骼颜色：橙色', c: 'boneColor:#e0a64a', pal: false, on: function () { return boneStyle().color === '#e0a64a'; } },
-      { t: '骨骼颜色：青色', c: 'boneColor:#38bdf8', pal: false, on: function () { return boneStyle().color === '#38bdf8'; } },
-      { t: '骨骼颜色：自定义…', c: 'boneColorPick', pal: false },
-      { sep: 1 },
-      { t: '骨骼大小：小', c: 'boneScale:0.6', pal: false, on: function () { return boneStyle().scale === 0.6; } },
-      { t: '骨骼大小：标准', c: 'boneScale:1', pal: false, on: function () { return boneStyle().scale === 1; } },
-      { t: '骨骼大小：大', c: 'boneScale:1.6', pal: false, on: function () { return boneStyle().scale === 1.6; } },
-      { sep: 1 },
-      /* 不透明度：默认 80% —— 线框能读清，下面的模型也透得出来。
-       * 20% 那档只适合临时对照模型轮廓，日常别用（1px 线几乎看不见）。 */
-      { t: '骨骼不透明度：100%', c: 'boneOpacity:1', pal: false, on: function () { return boneStyle().opacity === 1; } },
-      { t: '骨骼不透明度：80%（默认）', c: 'boneOpacity:0.8', pal: false, on: function () { return boneStyle().opacity === 0.8; } },
-      { t: '骨骼不透明度：60%', c: 'boneOpacity:0.6', pal: false, on: function () { return boneStyle().opacity === 0.6; } },
-      { t: '骨骼不透明度：40%', c: 'boneOpacity:0.4', pal: false, on: function () { return boneStyle().opacity === 0.4; } },
-      { t: '骨骼不透明度：20%', c: 'boneOpacity:0.2', pal: false, on: function () { return boneStyle().opacity === 0.2; } },
+      /* 颜色 / 大小 / 不透明度都收进「骨骼外观」页 —— 十三个色板会把「显示」
+       * 菜单撑成一张表，也不利于边调边看。菜单只留开关和这个入口。 */
+      { t: '骨骼外观…', c: 'boneAppearance' },
       { sep: 1 },
       { t: '单独显示所选（隔离）', c: 'isolate' },
       { t: '框显所选 / 全部', c: 'frameAll', s: 'F' },
@@ -11198,6 +11336,7 @@
       case 'grid': toggleGrid(); break;
       case 'bones': toggleBones(); break;
       case 'boneColorPick': pickBoneColor(); break;
+      case 'boneAppearance': openBoneAppearance(); break;
       case 'wireframe': {
         var VFWc = global.SeedViewFlags;
         if (VFWc) VFWc.toggle('wireframe');
@@ -11536,6 +11675,10 @@
       resetSoftCurve();
       return;
     }
+    /* 骨骼外观页：开关 / 色板 / 取色器（滑杆走 onInput，不进这里） */
+    if (t.dataset.mdBone === 'toggle') { toggleBones(); return; }
+    if (t.dataset.mdBone === 'color') { setBoneColor(t.dataset.mdBoneC || '#000000'); return; }
+    if (t.dataset.mdBone === 'pick') { pickBoneColor(); return; }
     if (t.dataset.mdExpFmt) {
       /* 导出格式切换：只重画页签与说明，文件名输入框的内容保留（用户可能刚改过） */
       st.expFmt = EXPORT_FORMATS[t.dataset.mdExpFmt] ? t.dataset.mdExpFmt : 'glb';
@@ -11602,6 +11745,7 @@
       /* 属性面板里「调整这个组件的参数」：带着当前节点进面板，改的是它本人 */
       case 'comp-edit': openComponentDialog(st.node && st.node.id); break;
       case 'close-overlay': closeOverlay(); break;
+      case 'bone-reset': resetBoneAppearance(); break;
       /* 修改器栈（属性编辑器）：添加 / 排序 / 删除 / 应用 */
       case 'mod-add': modAdd(t.dataset.mdMod); break;
       case 'mod-del': modDelete(Number(t.dataset.mdModi) || 0); break;

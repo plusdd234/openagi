@@ -122,6 +122,86 @@
 .md-mi.on { font-weight: 600; }
 .md-mi.on > b { color: #3d8ee0; font-weight: 600; }
 .md-mi:hover.on:not(.off) > b { color: #fff; }
+
+/* ============================================================
+ * §26 骨骼外观页（显示 → 骨骼外观…）
+ * 左列控件、右列预览；配色靠 .md-bone 上的 --bc / --bo 两个变量，
+ * 改颜色或透明度时只更新变量，DOM 不重建（滑杆不掉焦点）。
+ * ============================================================ */
+.md-overlay.bone { justify-content: center; align-items: flex-start; padding-top: 30px; }
+.md-overlay.bone .md-ov { flex: 0 1 auto; width: 640px; max-width: 96%; max-height: 100%; }
+.md-overlay.bone .md-ov-body { flex: 1 1 auto; min-height: 0; overflow: auto; }
+
+.md-bone {
+  display: grid; grid-template-columns: minmax(0, 1fr) 190px; gap: 16px;
+  padding: 14px 16px; width: 100%; align-content: start; background: #f3f5f7;
+}
+.md-bone-main { display: grid; gap: 12px; align-content: start; min-width: 0; }
+.md-bone-row { display: grid; grid-template-columns: 52px minmax(0, 1fr) 74px; align-items: center; gap: 10px; }
+.md-bone-k { font-size: 10px; color: #5a6068; letter-spacing: .04em; }
+.md-bone-tip { grid-column: 2 / 4; font-style: normal; font-size: 9.5px; color: #8a9098; }
+.md-bone-v { font-size: 10.5px; font-weight: 400; color: #3f444b; text-align: right; font-variant-numeric: tabular-nums; }
+
+/* 开关：胶囊 + 滑块，跟视口条的勾选项区分开 */
+.md-bone-tg {
+  display: inline-flex; align-items: center; gap: 7px; justify-self: start; height: 24px;
+  padding: 0 10px 0 4px; border: 1px solid #d9dde3; border-radius: 999px;
+  background: #fff; color: #4a5058; font: inherit; font-size: 10.5px; cursor: pointer;
+  transition: background .13s, border-color .13s, color .13s;
+}
+.md-bone-tg > i {
+  width: 16px; height: 16px; border-radius: 50%; background: #e6e8ec;
+  box-shadow: inset 0 0 0 1px #d2d6dc; transition: background .13s, box-shadow .13s;
+}
+.md-bone-tg > b { font-weight: 500; }
+.md-bone-tg.on { background: #fdf1de; border-color: #e8b96a; color: #8a5a00; }
+.md-bone-tg.on > i { background: #e88a00; box-shadow: inset 0 0 0 1px #cf7a00; }
+.md-bone-tg:hover { border-color: #b9c0c8; }
+
+/* 色板：圆点 + 名字，选中态描一圈 */
+.md-bone-sws { display: flex; flex-wrap: wrap; gap: 5px; min-width: 0; }
+.md-bone-sw {
+  display: inline-flex; align-items: center; gap: 5px; height: 22px; padding: 0 7px 0 4px;
+  border: 1px solid #dde1e7; border-radius: 999px; background: #fff;
+  font: inherit; font-size: 9.5px; color: #5a6068; cursor: pointer; transition: border-color .13s, box-shadow .13s;
+}
+.md-bone-sw > i {
+  width: 13px; height: 13px; border-radius: 50%; background: var(--sw, #000);
+  box-shadow: inset 0 0 0 1px rgba(0,0,0,.28);
+}
+.md-bone-sw > em { font-style: normal; }
+.md-bone-sw:hover { border-color: #b9c0c8; }
+.md-bone-sw.on { border-color: #e88a00; box-shadow: 0 0 0 1px #f0c07a inset; color: #8a5a00; }
+/* 自定义：空心圈提示「这里能取任意色」 */
+.md-bone-sw-custom > i {
+  background: conic-gradient(#f00, #ff0, #0f0, #0ff, #00f, #f0f, #f00);
+  box-shadow: inset 0 0 0 2px #fff, inset 0 0 0 3px rgba(0,0,0,.2);
+}
+
+/* 滑杆：区间自己画，好和色板同高对齐 */
+.md-bone input[type="range"] {
+  -webkit-appearance: none; appearance: none; width: 100%; height: 16px; margin: 0;
+  background: transparent; cursor: pointer;
+}
+.md-bone input[type="range"]::-webkit-slider-runnable-track {
+  height: 4px; border-radius: 2px; background: #dfe3e8; box-shadow: inset 0 0 0 1px #d2d6dc;
+}
+.md-bone input[type="range"]::-webkit-slider-thumb {
+  -webkit-appearance: none; width: 13px; height: 13px; margin-top: -4.5px;
+  border: 1px solid #cf7a00; border-radius: 50%; background: #fff;
+  box-shadow: 0 1px 2px rgba(0,0,0,.12);
+}
+.md-bone input[type="range"]:hover::-webkit-slider-thumb { background: #fdf1de; }
+
+.md-bone-acts { display: grid; }
+
+/* 右列：预览 + 说明 */
+.md-bone-side { display: grid; gap: 7px; align-content: start; min-width: 0; }
+.md-bone-prev {
+  width: 100%; height: auto; border: 1px solid #e2e6ea; border-radius: 3px;
+  background: #dfe4ea;   /* 与视口底同色，颜色判断才准 */
+}
+.md-bone-prev-cap { font-size: 9px; color: #8a9098; text-align: center; }
 .md-msep { display: block; height: 1px; margin: 4px 6px; background: #fbfbfc; }
 .md-menu-right { margin-left: auto; display: flex; align-items: center; gap: 8px; min-width: 0; flex: 0 1 auto; }
 .md-workspace { font-size: 10px; color: #6a7488; white-space: nowrap; }

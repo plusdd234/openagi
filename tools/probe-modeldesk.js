@@ -25,7 +25,10 @@ const info = (name, extra) => console.log(' ·· ' + name + (extra ? ' · ' + ex
   const browser = await chromium.launch({ channel: 'msedge' });
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 });
   const errors = [];
-  page.on('pageerror', e => errors.push(String(e && e.message)));
+  /* 带上调用栈前几帧：只报 message 时，「读 undefined 的 elements」这类错
+   * 根本定位不到是哪一行触发的。 */
+  page.on('pageerror', e => errors.push(String(e && e.message) +
+    ' @ ' + String((e && e.stack) || '').split('\n').slice(1, 4).join(' / ')));
   await page.goto(pathToFileURL(path.join(root, 'index.html')).href + '?nostore=1', { waitUntil: 'load' });
   await page.waitForTimeout(1000);
 
@@ -8117,47 +8120,72 @@ Connections:  {
         if (!g && o.userData && o.userData.mdPart === 'rigov') g = o;
       });
       if (!g) return null;
-      let cones = 0, balls = 0, hi = 0;
-      let dirOk = 0, dirBad = 0;
-      /* 空心线框：三个部件都得是 wireframe（不填充），锥还不能封底 ——
-       * 封底会让底盖的三角扇形也画出来，在关节处糊成一团。 */
-      let wire = 0, filled = 0, coneOpen = 0;
+      /* 极简线框：关节是两个正交圆环（LineSegments），骨是开口四棱锥。
+       * 两遍扫描：先认出三个部件，再算「锥底到父关节 / 锥尖到子关节」的距离 ——
+       * 后者是「父子骨到底接上没有」的唯一硬指标，只数数量看不出断没断。 */
+      let conesG = null, ringsG = null, hiG = null;
+      let meshParts = 0, lineParts = 0;
       g.children.forEach(function (c) {
+        if (c.isMesh || c.isInstancedMesh) meshParts++; else lineParts++;
         const t = c.geometry && c.geometry.type;
-        if (c.material && c.material.wireframe === true) wire++; else filled++;
-        if (c.isInstancedMesh && t === 'ConeGeometry') {
-          cones = c.count;
-          if (c.geometry.parameters && c.geometry.parameters.openEnded === true) coneOpen = 1;
-          /* 方向校验：锥尖（局部 +Y 端）必须比锥底更靠近子关节，
-           * 否则「谁指着谁」就反了，层级关系读不出来。 */
-          const js = API.getDocument().skeletons[skelId].joints;
-          const pts = Rig.worldPositions(API.getDocument().skeletons[skelId]);
-          const mid = new THREE.Matrix4(), v = new THREE.Vector3(), apex = new THREE.Vector3(), base = new THREE.Vector3();
-          const bones = [];
-          js.forEach(function (jt, i) {
-            if (jt.parent == null || jt.parent < 0) return;
-            const d = new THREE.Vector3(pts[i][0] - pts[jt.parent][0], pts[i][1] - pts[jt.parent][1], pts[i][2] - pts[jt.parent][2]);
-            if (d.length() > 1e-9) bones.push({ from: jt.parent, to: i });
-          });
-          for (let k = 0; k < c.count; k++) {
-            c.getMatrixAt(k, mid);
-            const b = bones[k];
-            if (!b) continue;
-            const L = new THREE.Vector3(pts[b.to][0] - pts[b.from][0], pts[b.to][1] - pts[b.from][1], pts[b.to][2] - pts[b.from][2]).length();
-            const h = L * 0.86;
-            apex.set(0, 0.5, 0).applyMatrix4(mid);
-            base.set(0, -0.5, 0).applyMatrix4(mid);
-            const child = new THREE.Vector3(pts[b.to][0], pts[b.to][1], pts[b.to][2]);
-            if (apex.distanceTo(child) < base.distanceTo(child)) dirOk++; else dirBad++;
-          }
-        }
-        else if (c.isInstancedMesh && t === 'SphereGeometry') balls = c.count;
-        else if (c.isMesh && t === 'SphereGeometry') hi += 1;
+        if (c.isInstancedMesh && t === 'ConeGeometry') conesG = c;
+        else if (c.isLine && c.userData && c.userData.mdBonePart === 'joints') ringsG = c;
+        else if (c.isLine && c.userData && c.userData.mdBonePart === 'active') hiG = c;
       });
+
       const js = API.getDocument().skeletons[skelId].joints;
+      const pts = Rig.worldPositions(API.getDocument().skeletons[skelId]);
+      const ringSeg = ringsG ? (ringsG.userData.mdBoneRingSeg || 0) : 0;
+      const ringCount = ringsG ? (ringsG.userData.mdBoneRingCount || 0) : 0;
+      const rBall = ringsG ? (ringsG.userData.mdBoneRadius || 0) : 0;
+      const ballVerts = ringsG ? ringsG.geometry.attributes.position.count : 0;
+      const hiVerts = hiG ? hiG.geometry.attributes.position.count : 0;
+      /* 顶点数 / (每环段数 × 2 环 × 2 端点) = 关节数；不靠 InstancedMesh.count 反推 */
+      const balls = ringSeg ? Math.round(ballVerts / (ringSeg * ringCount * 2)) : 0;
+      const hi = hiG ? 1 : 0;
+      const cones = conesG ? conesG.count : 0;
+
+      let coneRadial = 0, coneOpen = 0, coneWire = false;
+      if (conesG) {
+        const pr = conesG.geometry.parameters || {};
+        coneRadial = pr.radialSegments || 0;
+        coneOpen = pr.openEnded === true ? 1 : 0;
+        coneWire = !!(conesG.material && conesG.material.wireframe === true);
+      }
+
+      const isRootIdx = function (i) { return js[i] && (js[i].parent == null || js[i].parent < 0); };
+      const bones = [];
+      js.forEach(function (jt, i) {
+        if (jt.parent == null || jt.parent < 0) return;
+        const d = new THREE.Vector3(pts[i][0] - pts[jt.parent][0], pts[i][1] - pts[jt.parent][1], pts[i][2] - pts[jt.parent][2]);
+        if (d.length() > 1e-9) bones.push({ from: jt.parent, to: i });
+      });
+
+      let dirOk = 0, dirBad = 0, gapFromMax = 0, gapToMax = 0;
+      if (conesG) {
+        const mid = new THREE.Matrix4(), apex = new THREE.Vector3(), base = new THREE.Vector3();
+        for (let k = 0; k < conesG.count; k++) {
+          conesG.getMatrixAt(k, mid);
+          const b = bones[k];
+          if (!b) continue;
+          apex.set(0, 0.5, 0).applyMatrix4(mid);
+          base.set(0, -0.5, 0).applyMatrix4(mid);
+          const pFrom = new THREE.Vector3(pts[b.from][0], pts[b.from][1], pts[b.from][2]);
+          const pTo = new THREE.Vector3(pts[b.to][0], pts[b.to][1], pts[b.to][2]);
+          /* 接缝：锥底到父关节球心、锥尖到子关节球心，都必须短于该球半径。
+           * 根关节的球是 1.3 倍，先除掉再比，统一按「基础半径」看。 */
+          gapFromMax = Math.max(gapFromMax, base.distanceTo(pFrom) / (isRootIdx(b.from) ? 1.3 : 1));
+          gapToMax = Math.max(gapToMax, apex.distanceTo(pTo) / (isRootIdx(b.to) ? 1.3 : 1));
+          /* 方向：锥尖必须比锥底更靠近子关节，否则「谁指着谁」是反的 */
+          if (apex.distanceTo(pTo) < base.distanceTo(pTo)) dirOk++; else dirBad++;
+        }
+      }
       return {
         cones: cones, balls: balls, hi: hi, dirOk: dirOk, dirBad: dirBad,
-        wire: wire, filled: filled, parts: g.children.length, coneOpen: coneOpen,
+        coneRadial: coneRadial, coneOpen: coneOpen, coneWire: coneWire,
+        ballVerts: ballVerts, ringSeg: ringSeg, ringCount: ringCount, hiVerts: hiVerts,
+        meshParts: meshParts, lineParts: lineParts, parts: g.children.length,
+        rBall: rBall, gapFromMax: gapFromMax, gapToMax: gapToMax,
         joints: js.length,
         parented: js.filter(function (j) { return j.parent != null && j.parent >= 0; }).length
       };
@@ -8316,25 +8344,41 @@ Connections:  {
     '骨架页渲染关节树、九宫格变换输入与视口骨架线', JSON.stringify({
       rows: rigUi.rigRows0, overlay: rigUi.rigOverlay, trs: rigUi.rigTrsInputs, parent: rigUi.rigParent
     }));
-  check((rigUi.bones3d || {}).balls === (rigUi.bones3d || {}).joints &&
-    (rigUi.bones3d || {}).cones === (rigUi.bones3d || {}).parented &&
-    (rigUi.bones3d || {}).hi === 1 &&
-    (rigUi.bones3d || {}).dirOk === (rigUi.bones3d || {}).cones && (rigUi.bones3d || {}).dirBad === 0,
-    '骨骼按常规软件画法显示：每关节一颗球、父子之间一段锥（锥尖指子关节）、当前关节蓝球',
-    JSON.stringify(rigUi.bones3d || {}));
-  check((rigUi.bones3d || {}).wire === (rigUi.bones3d || {}).parts &&
-    (rigUi.bones3d || {}).filled === 0 && (rigUi.bones3d || {}).coneOpen === 1,
-    '骨骼是空心线框：球与锥都不填充，锥开口不封底',
+  const b3 = rigUi.bones3d || {};
+  check(b3.balls === b3.joints && b3.cones === b3.parented && b3.hi === 1 &&
+    b3.dirOk === b3.cones && b3.dirBad === 0,
+    '骨骼形态：每关节两个圆环、父子之间一段四棱锥（锥尖指子关节）、当前关节蓝色双环',
+    JSON.stringify(b3));
+  /* 父子骨必须严格接上：锥底离父关节球心、锥尖离子关节球心，都要短于球半径。
+   * 这是「断没断」的硬指标 —— 上一版按 0.86 × 骨长居中放，球半径小时锥尖会停在球外，
+   * 屏幕上就是一段明显的缝。 */
+  check(b3.rBall > 0 &&
+    b3.gapFromMax > 0 && b3.gapFromMax < b3.rBall && b3.gapToMax < b3.rBall,
+    '父子骨严格接上：锥底在父关节球内、锥尖在子关节球内，接缝不留空隙',
     JSON.stringify({
-      wire: (rigUi.bones3d || {}).wire, filled: (rigUi.bones3d || {}).filled,
-      parts: (rigUi.bones3d || {}).parts, coneOpen: (rigUi.bones3d || {}).coneOpen
+      rBall: +(b3.rBall || 0).toFixed(4),
+      gapFrom: +(b3.gapFromMax || 0).toFixed(4),
+      gapTo: +(b3.gapToMax || 0).toFixed(4),
+      ok: b3.gapFromMax > 0 && b3.gapFromMax < b3.rBall && b3.gapToMax < b3.rBall
+    }));
+  check(b3.ringCount === 2 && b3.ringSeg === 32 && b3.ballVerts === b3.joints * 128 &&
+    b3.hiVerts === 128 && b3.coneRadial === 4 && b3.coneOpen === 1 &&
+    b3.coneWire === true && b3.meshParts === 1 && b3.lineParts === 2,
+    '骨骼是极简线框：关节两个正交环（2 环 × 32 段）、骨是开口四棱锥，只有锥一个 mesh',
+    JSON.stringify({
+      ringCount: b3.ringCount, ringSeg: b3.ringSeg, ballVerts: b3.ballVerts,
+      expectVerts: b3.joints * 128, hiVerts: b3.hiVerts, coneRadial: b3.coneRadial,
+      coneOpen: b3.coneOpen, coneWire: b3.coneWire,
+      meshParts: b3.meshParts, lineParts: b3.lineParts
     }));
   check(rigUi.added === 1 && rigUi.rigRows1 === rigUi.rigRows0 + 1 && rigUi.jointSelected === 1 && rigUi.restored,
     '「＋ 子骨」追加关节并自动选中；「删除骨」恢复原数量', JSON.stringify({
       added: rigUi.added, rows: rigUi.rigRows1, sel: rigUi.jointSelected, restored: rigUi.restored
     }));
 
-  /* 12.6b 「显示」菜单里的骨骼显示配置：开关 / 颜色（默认黑）/ 大小 */
+  /* 12.6b 骨骼外观页（显示 → 骨骼外观…）：显隐 / 颜色 / 大小 / 不透明度
+   * 全都收在一个独立浮层里，改任何一项视口立刻重画。这里走真实点击与滑杆事件，
+   * 不看代码里的默认值，只认「屏幕上那个东西变了没有」。 */
   const boneCfg = await page.evaluate(async () => {
     const API = window.modelDesk;
     const THREE = window.THREE;
@@ -8344,151 +8388,188 @@ Connections:  {
       API.__debug().scene.traverse(o => { if (!g && o.userData && o.userData.mdPart === 'rigov') g = o; });
       return g;
     };
-    const colors = () => {
+    const parts = () => {
       const g = ovOf();
       if (!g) return [];
-      const out = [];
-      g.children.forEach(c => { if (c.material && c.material.color) out.push(c.material.color.getHexString()); });
-      return out;
+      return g.children.map(c => ({
+        wire: !!(c.material && c.material.wireframe),
+        color: c.material && c.material.color ? c.material.color.getHexString() : '',
+        op: (c.material && c.material.opacity != null) ? +c.material.opacity.toFixed(2) : null
+      }));
     };
     const ballR = () => {
       const g = ovOf();
       if (!g) return 0;
-      const b = g.children.find(c => c.isInstancedMesh && c.geometry.type === 'SphereGeometry');
+      /* 环的顶点是绝对坐标，从几何反推不出「这一版用的半径」，
+       * 所以渲染层把基础半径写进 userData，探针直接读。 */
+      const b = g.children.find(c => c.userData && c.userData.mdBonePart === 'joints');
       if (!b) return 0;
-      const m = new THREE.Matrix4();
-      b.getMatrixAt(1, m);          /* 1 = 非根关节，避开根关节那 1.3 倍加成 */
-      return new THREE.Vector3().setFromMatrixScale(m).x;
+      return b.userData.mdBoneRadius || 0;
     };
-    /* 读三个部件的实际不透明度：锥 / 球 / 高亮球。材质是共享的，读一个就够。 */
-    const opac = () => {
-      const g = ovOf();
-      if (!g) return [];
-      return g.children.map(c => (c.material && c.material.opacity != null) ? +c.material.opacity.toFixed(2) : null);
-    };
-    const drop = () => [].slice.call(document.querySelectorAll('.md-drop'))
-      .filter(d => !d.hidden && !d.classList.contains('md-pop'))
-      .filter(d => d.querySelector('.md-mtitle'))[0];
-    const openMenu = () => {
-      const cur = drop();
-      if (cur && cur.querySelector('.md-mtitle').textContent.trim() === '显示') return cur;
-      const btn = document.querySelector('[data-md-menu="显示"]');
-      if (!btn) return null;
-      btn.click();
-      return drop();
-    };
-    const pick = text => {
-      const d = openMenu();
-      if (!d) return { err: 'no menu' };
-      const items = [].slice.call(d.querySelectorAll('.md-mi'));
-      const it = items.filter(b => b.textContent.indexOf(text) >= 0)[0];
-      if (!it) return { err: 'no item', texts: items.map(b => b.textContent.trim()) };
-      const wasOn = it.classList.contains('on');
-      it.click();
-      return { clicked: text, wasOn: wasOn };
-    };
-
+    const q = sel => document.querySelector(sel);
+    const txt = sel => (q(sel) || {}).textContent || '';
     const out = {};
+
+    /* ---- 入口：菜单里只剩开关 + 一个入口，13 条色板项已经收进页面 ---- */
+    const menuBtn = document.querySelector('[data-md-menu="显示"]');
+    menuBtn.click();
+    const drop = [].slice.call(document.querySelectorAll('.md-drop'))
+      .filter(d => !d.hidden && !d.classList.contains('md-pop'))[0];
+    out.menu = drop ? [].slice.call(drop.querySelectorAll('.md-mi'))
+      .map(b => b.textContent.trim().replace('✓', '')) : [];
+    /* 「显示 / 隐藏骨骼」以「显示」开头，按「含骨骼」数，别按前缀 */
+    out.boneItemsLeft = out.menu.filter(x => x.indexOf('骨骼') >= 0).length;
+    const entry = drop && [].slice.call(drop.querySelectorAll('.md-mi'))
+      .filter(b => b.dataset.mdcmd === 'boneAppearance')[0];
+    out.hasEntry = !!entry;
+    if (entry) entry.click();
+    await sleep(260);
+
+    out.opened = !!q('.md-overlay.on.bone .md-bone');
+    out.head = txt('.md-overlay.on.bone .md-ov-head b');
+    out.swatches = [].slice.call(document.querySelectorAll('.md-bone-sw')).map(b => ({
+      t: b.textContent.trim(), on: b.classList.contains('on'), c: b.dataset.mdBoneC || ''
+    }));
+    out.sliderKeys = [].slice.call(document.querySelectorAll('.md-bone input[type=range]'))
+      .map(i => i.dataset.mdBone);
+    out.hasToggle = !!q('[data-md-bone="toggle"]');
+    out.hasPrev = !!q('.md-bone-prev');
+    out.hasReset = !!q('[data-md-act="bone-reset"]');
+    const box = q('.md-overlay.on.bone .md-ov');
+    out.noOverflowX = box ? box.scrollWidth - box.clientWidth === 0 : false;
+
+    /* 上一段收尾把骨骼关掉了：先按页面上的开关打开，顺便验证这个开关有效 */
+    out.toggleBefore = txt('[data-md-bone="toggle"]').trim();
+    out.overlayBefore = !!ovOf();
+    q('[data-md-bone="toggle"]').click();
+    await sleep(170);
+    out.overlayAfterOn = !!ovOf();
+    out.toggleAfter = txt('[data-md-bone="toggle"]').trim();
+
+    /* ---- 默认值：黑 / 标准 / 80% ---- */
     out.defaults = API.boneStyle ? API.boneStyle() : null;
-    /* 上一段 12.6 结尾为了验证 overlayCleared 把骨骼关掉了，这里先开回来再测配置 */
-    if (!ovOf()) { pick('显示 / 隐藏骨骼'); await sleep(160); }
-    out.showBack = !!ovOf();
+    out.defaultParts = parts();
+    out.defaultLabels = {
+      hex: txt('[data-md-bone-v="hex"]').trim(),
+      scale: txt('[data-md-bone-v="scale"]').trim(),
+      opacity: txt('[data-md-bone-v="opacity"]').trim()
+    };
 
-    /* 菜单里到底有什么：开一次、读标签与 ✓、不手动关（下一次 pick 会复用它） */
-    const d0 = openMenu();
-    const labels = d0 ? [].slice.call(d0.querySelectorAll('.md-mi')).map(b => ({
-      t: b.textContent.trim(), on: b.classList.contains('on')
-    })) : [];
-    out.labels = labels.map(x => x.t).filter(t => t.indexOf('骨骼') >= 0);
-    out.checked = labels.filter(x => x.on).map(x => x.t).filter(t => t.indexOf('骨骼') >= 0);
-    out.colorNow = colors();
-    out.opacityNow = opac();
+    /* ---- 换色：黑 → 白（点色板，不是调 API） ---- */
+    const white = q('.md-bone-sw[data-md-bone-c="#ffffff"]');
+    if (white) white.click();
+    await sleep(160);
+    out.afterWhite = parts();
+    out.hexLabel = txt('[data-md-bone-v="hex"]').trim();
+    out.whiteOn = !!(q('.md-bone-sw[data-md-bone-c="#ffffff"]') || {}).classList &&
+      q('.md-bone-sw[data-md-bone-c="#ffffff"]').classList.contains('on');
 
-    /* 换色：黑 → 橙 */
-    out.pickOrange = pick('骨骼颜色：橙色');
-    await sleep(120);
-    out.colorAfterOrange = colors();
-    out.styleAfterOrange = API.boneStyle ? API.boneStyle() : null;
-
-    /* 换大小：标准 → 大 */
+    /* ---- 大小：拖滑杆到 1.6 ---- */
     out.rBefore = ballR();
-    out.pickBig = pick('骨骼大小：大');
-    await sleep(120);
+    const sScale = q('.md-bone input[data-md-bone="scale"]');
+    sScale.value = '1.6';
+    sScale.dispatchEvent(new Event('input', { bubbles: true }));
+    await sleep(160);
     out.rAfter = ballR();
+    out.scaleLabel = txt('[data-md-bone-v="scale"]').trim();
 
-    /* 不透明度：80%（默认）→ 40% → 回 80% */
-    out.pickOp40 = pick('骨骼不透明度：40%');
-    await sleep(120);
-    out.opacity40 = opac();
-    out.styleOp40 = API.boneStyle ? API.boneStyle() : null;
-    out.pickOpDefault = pick('骨骼不透明度：80%（默认）');
-    await sleep(120);
-    out.opacityBack = opac();
+    /* ---- 不透明度：拖到 40% ---- */
+    const sOp = q('.md-bone input[data-md-bone="opacity"]');
+    sOp.value = '40';
+    sOp.dispatchEvent(new Event('input', { bubbles: true }));
+    await sleep(160);
+    out.afterOp40 = parts();
+    out.opLabel = txt('[data-md-bone-v="opacity"]').trim();
 
-    /* 显隐：关掉后整层消失，再开回来 */
-    out.pickHide = pick('显示 / 隐藏骨骼');
-    await sleep(120);
+    /* ---- 恢复默认：颜色 / 大小 / 不透明度三样一起回默认 ---- */
+    const rst = q('[data-md-act="bone-reset"]');
+    if (rst) rst.click();
+    await sleep(180);
+    out.reset = API.boneStyle ? API.boneStyle() : null;
+    out.resetParts = parts();
+    out.resetLabels = {
+      hex: txt('[data-md-bone-v="hex"]').trim(),
+      scale: txt('[data-md-bone-v="scale"]').trim(),
+      opacity: txt('[data-md-bone-v="opacity"]').trim()
+    };
+    out.resetSliderScale = q('.md-bone input[data-md-bone="scale"]').value;
+    out.resetSliderOp = q('.md-bone input[data-md-bone="opacity"]').value;
+
+    /* ---- 显隐：关掉整层消失，再开回来 ---- */
+    q('[data-md-bone="toggle"]').click();
+    await sleep(170);
     out.goneWhenOff = !ovOf();
-    out.pickShow = pick('显示 / 隐藏骨骼');
-    await sleep(120);
+    q('[data-md-bone="toggle"]').click();
+    await sleep(170);
     out.backWhenOn = !!ovOf();
+    out.toggleEnd = txt('[data-md-bone="toggle"]').trim();
 
-    /* 收尾回默认，后面段落不该被这次的显示设置影响 */
-    pick('骨骼颜色：黑色（默认）');
-    pick('骨骼大小：标准');
-    await sleep(120);
-    out.restored = API.boneStyle ? API.boneStyle() : null;
-    out.colorRestored = colors();
-    out.opacityRestored = opac();
+    /* ---- 关闭：浮层退场，偏好保留 ---- */
+    const x = q('.md-overlay.on.bone .md-ov-x');
+    if (x) x.click();
+    await sleep(180);
+    out.closed = !q('.md-overlay.on.bone');
+    out.keptAfterClose = API.boneStyle ? API.boneStyle() : null;
     return out;
   });
-  const boneMats = boneCfg.colorNow || [];
-  check(boneCfg.defaults && boneCfg.defaults.color === '#000000' && boneCfg.defaults.scale === 1 &&
-    boneMats.length === 3 && boneMats[0] === '000000' && boneMats[1] === '000000',
-    '骨骼默认颜色是黑色：偏好默认 #000000，球与锥的材质也是 000000',
-    JSON.stringify({ def: boneCfg.defaults, mats: boneCfg.colorNow }));
-  check(boneCfg.labels.some(t => t.indexOf('显示 / 隐藏骨骼') >= 0) &&
-    boneCfg.labels.some(t => t.indexOf('骨骼颜色：黑色') >= 0) &&
-    boneCfg.labels.some(t => t.indexOf('骨骼颜色：自定义') >= 0) &&
-    boneCfg.labels.some(t => t.indexOf('骨骼大小：标准') >= 0) &&
-    boneCfg.checked.some(t => t.indexOf('显示 / 隐藏骨骼') >= 0) &&
-    boneCfg.checked.some(t => t.indexOf('骨骼颜色：黑色') >= 0) &&
-    boneCfg.checked.some(t => t.indexOf('骨骼大小：标准') >= 0),
-    '「显示」菜单可配置骨骼：显隐开关 + 5 个色板 + 自定义 + 3 档大小，当前值带 ✓',
-    JSON.stringify({ labels: boneCfg.labels, checked: boneCfg.checked }));
-  check((boneCfg.colorAfterOrange || []).slice(0, 2).every(c => c === 'e0a64a') &&
-    boneCfg.styleAfterOrange && boneCfg.styleAfterOrange.color === '#e0a64a',
-    '菜单换色立刻重画叠加层（材质与偏好同时改）',
-    JSON.stringify({ mats: boneCfg.colorAfterOrange, style: boneCfg.styleAfterOrange }));
-  check(boneCfg.rAfter > boneCfg.rBefore * 1.55 && boneCfg.rAfter < boneCfg.rBefore * 1.65,
-    '骨骼大小「大」把关节球半径按 ×1.6 放大',
-    JSON.stringify({ before: +boneCfg.rBefore.toFixed(4), after: +boneCfg.rAfter.toFixed(4) }));
-  const opNow = boneCfg.opacityNow || [];
-  check(boneCfg.defaults && boneCfg.defaults.opacity === 0.8 &&
-    opNow[0] === 0.8 && opNow[1] === 0.8 && opNow[2] === 1,
-    '骨骼默认 80% 不透明：偏好默认 0.8，锥与球材质 opacity 0.8（高亮球满实）',
-    JSON.stringify({ def: boneCfg.defaults && boneCfg.defaults.opacity, mats: opNow }));
-  check(boneCfg.labels.some(t => t.indexOf('骨骼不透明度：80%') >= 0) &&
-    boneCfg.labels.some(t => t.indexOf('骨骼不透明度：20%') >= 0) &&
-    boneCfg.checked.some(t => t.indexOf('骨骼不透明度：80%）') >= 0 || t.indexOf('骨骼不透明度：80%（默认）') >= 0),
-    '「显示」菜单有 5 档不透明度，默认 80% 带 ✓',
-    JSON.stringify({ labels: (boneCfg.labels || []).filter(t => t.indexOf('不透明度') >= 0), checked: boneCfg.checked }));
-  check((boneCfg.opacity40 || [])[0] === 0.4 && (boneCfg.opacity40 || [])[1] === 0.4 &&
-    (boneCfg.opacity40 || [])[2] === 0.6 &&
-    boneCfg.styleOp40 && boneCfg.styleOp40.opacity === 0.4,
-    '选 40% 后锥与球立刻变 0.4（高亮球比底色实 0.2）',
-    JSON.stringify({ mats: boneCfg.opacity40, style: boneCfg.styleOp40 }));
-  check((boneCfg.opacityBack || [])[0] === 0.8 && (boneCfg.opacityRestored || [])[0] === 0.8,
-    '不透明度能切回 80% 并在收尾后保持默认',
-    JSON.stringify({ back: boneCfg.opacityBack, restored: boneCfg.opacityRestored }));
-  check(boneCfg.goneWhenOff && boneCfg.backWhenOn &&
-    boneCfg.restored && boneCfg.restored.color === '#000000' && boneCfg.restored.scale === 1 &&
-    (boneCfg.colorRestored || []).slice(0, 2).every(c => c === '000000'),
-    '「显示 / 隐藏骨骼」能关能开；改完颜色与大小都能回默认',
+  check(boneCfg.hasEntry && boneCfg.boneItemsLeft === 2 &&
+    (boneCfg.menu || []).some(x => x.indexOf('显示 / 隐藏骨骼') >= 0),
+    '「显示」菜单只剩「显示 / 隐藏骨骼」与「骨骼外观…」，13 条色板项已收进页面',
+    JSON.stringify({ items: (boneCfg.menu || []).filter(x => x.indexOf('骨骼') >= 0) }));
+  check(boneCfg.opened && boneCfg.head === '骨骼外观' && boneCfg.hasToggle && boneCfg.hasPrev &&
+    boneCfg.hasReset && boneCfg.swatches.length === 6 && boneCfg.sliderKeys.join(',') === 'scale,opacity' &&
+    boneCfg.noOverflowX,
+    '骨骼外观页打开：开关 / 6 个色板 / 大小与不透明度滑杆 / 预览 / 恢复默认齐全，无横向溢出',
     JSON.stringify({
-      off: boneCfg.goneWhenOff, on: boneCfg.backWhenOn,
-      restored: boneCfg.restored, mats: boneCfg.colorRestored
+      opened: boneCfg.opened, head: boneCfg.head, sw: (boneCfg.swatches || []).length,
+      sliders: boneCfg.sliderKeys, overflow: boneCfg.noOverflowX
     }));
+  const dp = boneCfg.defaultParts || [];
+  check(boneCfg.defaults && boneCfg.defaults.color === '#000000' && boneCfg.defaults.scale === 1 &&
+    boneCfg.defaults.opacity === 0.8 &&
+    dp.length === 3 && dp[0].color === '000000' && dp[1].color === '000000' &&
+    dp[0].op === 0.8 && dp[1].op === 0.8 && dp[2].op === 1 &&
+    boneCfg.defaultLabels.hex === '#000000' && boneCfg.defaultLabels.opacity === '80%',
+    '默认：黑色 / 标准 / 80% 不透明（高亮球满实），读数与材质一致',
+    JSON.stringify({ def: boneCfg.defaults, parts: dp, labels: boneCfg.defaultLabels }));
+  check(boneCfg.toggleBefore === '已隐藏' && !boneCfg.overlayBefore &&
+    boneCfg.overlayAfterOn && boneCfg.toggleAfter === '显示中',
+    '页面里的开关能开：从「已隐藏」切到「显示中」并真的挂上叠加层',
+    JSON.stringify({
+      before: boneCfg.toggleBefore, had: boneCfg.overlayBefore,
+      after: boneCfg.toggleAfter, now: boneCfg.overlayAfterOn
+    }));
+  check((boneCfg.afterWhite || []).slice(0, 2).every(p => p.color === 'ffffff') &&
+    boneCfg.hexLabel === '#ffffff' && boneCfg.whiteOn,
+    '点「白」色板：锥与球立刻变白，读数与选中态同步',
+    JSON.stringify({ parts: boneCfg.afterWhite, hex: boneCfg.hexLabel }));
+  check(boneCfg.rAfter > boneCfg.rBefore * 1.55 && boneCfg.rAfter < boneCfg.rBefore * 1.65 &&
+    boneCfg.scaleLabel.indexOf('×1.6') === 0,
+    '拖大小滑杆到 1.6：关节球半径按 ×1.6 放大，读数同步',
+    JSON.stringify({ before: +boneCfg.rBefore.toFixed(4), after: +boneCfg.rAfter.toFixed(4), label: boneCfg.scaleLabel }));
+  const op40 = boneCfg.afterOp40 || [];
+  check(op40[0] && op40[0].op === 0.4 && op40[1].op === 0.4 && op40[2].op === 0.6 &&
+    boneCfg.opLabel === '40%',
+    '拖不透明度到 40%：锥与球变 0.4，高亮球保持比底色实 0.2',
+    JSON.stringify({ parts: op40, label: boneCfg.opLabel }));
+  check(boneCfg.reset && boneCfg.reset.color === '#000000' && boneCfg.reset.scale === 1 &&
+    boneCfg.reset.opacity === 0.8 &&
+    (boneCfg.resetParts || [])[0].color === '000000' && (boneCfg.resetParts || [])[0].op === 0.8 &&
+    boneCfg.resetLabels.hex === '#000000' && boneCfg.resetLabels.opacity === '80%' &&
+    boneCfg.resetSliderScale === '1' && boneCfg.resetSliderOp === '80',
+    '「恢复默认」把颜色 / 大小 / 不透明度一次性拉回黑 / 标准 / 80%，滑杆位置也跟着回位',
+    JSON.stringify({
+      style: boneCfg.reset, labels: boneCfg.resetLabels,
+      sliders: [boneCfg.resetSliderScale, boneCfg.resetSliderOp]
+    }));
+  check(boneCfg.goneWhenOff && boneCfg.backWhenOn && boneCfg.toggleEnd === '显示中',
+    '页面里的开关能关能开：关掉整层消失，再点回来',
+    JSON.stringify({ off: boneCfg.goneWhenOff, on: boneCfg.backWhenOn, text: boneCfg.toggleEnd }));
+  check(boneCfg.closed && boneCfg.keptAfterClose && boneCfg.keptAfterClose.color === '#000000' &&
+    boneCfg.keptAfterClose.opacity === 0.8,
+    '关闭浮层只收起页面，偏好保留（下次打开还是这一套）',
+    JSON.stringify({ closed: boneCfg.closed, kept: boneCfg.keptAfterClose }));
+
   check(rigUi.trs && rigUi.trsChanged,
     '关节变换写回骨架（改位置后 inverseBind 重算）', JSON.stringify({ trs: rigUi.trs, changed: rigUi.trsChanged }));
   check(rigUi.weightBones >= 2 && rigUi.wheat >= 1 && rigUi.paintBtn && rigUi.layerAddBtns === 3,
