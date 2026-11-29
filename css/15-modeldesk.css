@@ -5904,6 +5904,65 @@ label.md-pb-tbtn:focus-visible { outline: 1px solid #b9d6f2; outline-offset: 1px
 .md-app .md-cb-tag { font-size: 9.5px; color: #9aa0a8; padding: 3px 0; }
 .md-app .md-cb-empty { padding: 18px 12px; font-size: 10.5px; line-height: 1.7; color: #8a9098; }
 
+/* ============================================================
+ * §29 右侧栏：细节面板 / 工具箱 = 两个独立开关，不是一对页签
+ *
+ * 之前页头是两颗长条 md-otab（页签长相），点「工具箱」它消失、细节面板铺满，
+ * 读起来就是「切换到了细节面板」；于是用户会一路点成只剩一块，以为不能同时显示。
+ * 现在：方块勾选的开关 + 每块自带段落标题，两块叠在一起时读得出是两块。
+ * ============================================================ */
+
+.md-app .md-panelsw {
+  display: inline-flex; align-items: center; gap: 5px;
+  height: 18px; padding: 0 7px 0 4px; flex: 0 0 auto;
+  border: 1px solid #e3e6ea; border-radius: 4px; background: #fff;
+  color: #5a6068; font: inherit; font-size: 9.5px; line-height: 1;
+  cursor: pointer; transition: background .13s, border-color .13s, color .13s;
+}
+.md-app .md-panelsw > i {
+  position: relative; width: 11px; height: 11px; flex: 0 0 auto;
+  border: 1px solid #b9c0c8; border-radius: 3px; background: #fff;
+  transition: background .13s, border-color .13s;
+}
+.md-app .md-panelsw > i::after {
+  content: ''; position: absolute; left: 2px; top: 4px;
+  width: 5px; height: 2.5px;
+  border-left: 1.5px solid #fff; border-bottom: 1.5px solid #fff;
+  transform: rotate(-45deg); opacity: 0; transition: opacity .1s;
+}
+.md-app .md-panelsw.on { color: #1f2328; border-color: #cfd8e3; }
+.md-app .md-panelsw.on > i { background: #3d8ee0; border-color: #2b7cd3; }
+.md-app .md-panelsw.on > i::after { opacity: 1; }
+.md-app .md-panelsw:hover { border-color: #b9c0c8; }
+
+/* 段落标题：每块自己带一条，叠在一起时看得出来是两块 */
+.md-app .md-blockh {
+  flex: 0 0 19px; height: 19px; display: flex; align-items: center; gap: 6px;
+  padding: 0 8px; background: #f9fafb;
+  border-bottom: 1px solid #e3e6ea;
+  font-size: 10px; color: #3b4147; white-space: nowrap;
+}
+.md-app .md-blockh > b { font-weight: 600; }
+.md-app .md-blockh > em {
+  font-style: normal; font-size: 9.5px; color: #8a9098; margin-left: auto;
+}
+.md-app .md-tb > .md-blockh { border-top: 0; }
+.md-app .md-props > .md-blockh { background: #f6f7f9; }
+
+/* 两块都收起时的空态：一句人话 + 两个「显示」入口 */
+.md-app .md-right-empty { display: none; }
+.md-right.hide-both .md-right-empty { display: flex; }
+.md-app .md-right-empty {
+  flex: 1 1 auto; min-height: 0; flex-direction: column;
+  align-items: flex-start; justify-content: center; gap: 7px;
+  padding: 16px 14px; background: #f6f7f9;
+}
+.md-app .md-right-empty > b { font-size: 11px; font-weight: 600; color: #3b4147; }
+.md-app .md-right-empty > span {
+  font-size: 10px; line-height: 1.7; color: #7c828a;
+}
+
+
 /* 关卡卡片上的「删除」：比「置于 / 打开」轻一档，不抢主按钮，但悬停要变红 */
 .md-cb-btn.del { color: #8a4040; }
 .md-cb-btn.del:hover { background: #fdf1f0; border-color: #e8b0ab; color: #b02015; }

@@ -927,10 +927,11 @@
       '    </div>',
       '    <aside class="md-right">',
       '      <div class="md-panel-h md-right-h"><span class="md-right-t" id="mdRightTitle">建模工具箱</span><em id="mdTbMode">对象</em>' +
-      '        <button type="button" class="md-otab md-propstog on" id="mdPropsToggle" aria-pressed="true" title="取消显示细节面板">细节面板</button>' +
-      '        <button type="button" class="md-otab md-propstog on" id="mdToolboxToggle" aria-pressed="true" title="取消显示工具箱">工具箱</button>' +
+      '        <button type="button" class="md-panelsw on" id="mdPropsToggle" aria-pressed="true" title="显示 / 隐藏细节面板（与工具箱互不影响）"><i></i><span>细节</span></button>' +
+      '        <button type="button" class="md-panelsw on" id="mdToolboxToggle" aria-pressed="true" title="显示 / 隐藏工具箱（与细节面板互不影响）"><i></i><span>工具</span></button>' +
       '        <button type="button" class="md-wb-phbtn" data-md-panel="right" title="折叠 / 展开右侧面板" aria-pressed="true">◨</button></div>',
       '      <section class="md-tb">',
+      '        <div class="md-blockh"><b id="mdTbBlockTitle">建模工具箱</b><em id="mdTbBlockMode"></em></div>',
       '        <div class="md-tb-tabs"><button type="button" class="md-otab md-tbtab on" data-md-tbtab="object">对象</button><button type="button" class="md-otab md-tbtab" data-md-tbtab="component">多组件</button></div>',
       '        <div class="md-modebar" id="mdModeBar">',
       '          <button type="button" class="md-mode" data-md-selmode="object" title="对象模式（F8）">' + MODE_ICONS.object + '</button>',
@@ -1004,6 +1005,7 @@
       '        </div>',
       '      </section>',
       '      <section class="md-props">',
+      '        <div class="md-blockh"><b>细节面板</b><em id="mdPropsBlockPage"></em></div>',
       '        <div class="md-pbody" id="mdParams"></div>',
       /* 底部功能页卡槽：图标 + 小字，固定不随内容滚动。
        * 页面内容全部在 #mdParams 里，切页只换显示的那一页。 */
@@ -1011,6 +1013,12 @@
       propDockHtml(),
       '        </nav>',
       '      </section>',
+      '      <div class="md-right-empty">' +
+      '        <b>两块面板都收起了</b>' +
+      '        <span>细节面板与工具箱是独立开关：可以只留一块，也可以两块同时开。</span>' +
+      '        <button type="button" class="md-panelsw" data-md-showpanel="props"><i></i><span>显示细节面板</span></button>' +
+      '        <button type="button" class="md-panelsw" data-md-showpanel="toolbox"><i></i><span>显示工具箱</span></button>' +
+      '      </div>',
       '    </aside>',
       '  </div>',
       /* 覆盖层（基础体 / 材质槽 / 打开列表）挂在 .md-app 上，**不是**挂在 .md-stage 里。
@@ -5952,25 +5960,41 @@
 
   function syncRightChrome() {
     var title = $('mdRightTitle');
+    var pv = propsShown();
+    var tv = !!st.showToolbox;
     if (title) {
       title.textContent = st.editor === 'paint' ? '绘画工具箱'
-        : (propsShown() && !st.showToolbox) ? '细节面板' : '建模工具箱';
+        : (pv && tv) ? '右侧面板'
+        : pv ? '细节面板'
+        : tv ? '建模工具箱' : '右侧面板';
     }
     var pt = $('mdPropsToggle');
     if (pt) {
-      var pv = propsShown();
       pt.classList.toggle('on', pv);
       pt.setAttribute('aria-pressed', pv ? 'true' : 'false');
-      pt.title = pv ? '取消显示细节面板' : '显示细节面板：对象 / 材质 / 修改器 / 纹理生成';
+      pt.title = pv ? '取消显示细节面板（工具箱不受影响）'
+        : '显示细节面板：对象 / 材质 / 修改器 / 纹理生成';
     }
     var tt = $('mdToolboxToggle');
     if (tt) {
-      tt.classList.toggle('on', !!st.showToolbox);
-      tt.setAttribute('aria-pressed', st.showToolbox ? 'true' : 'false');
-      tt.title = st.showToolbox ? '取消显示工具箱' : '显示工具箱';
+      tt.classList.toggle('on', tv);
+      tt.setAttribute('aria-pressed', tv ? 'true' : 'false');
+      tt.title = tv ? '取消显示工具箱（细节面板不受影响）' : '显示工具箱';
     }
     var tb = $('mdTbMode');
     if (tb) tb.textContent = tbModeLabel();
+    var tbm = $('mdTbBlockMode');
+    if (tbm) {
+      tbm.textContent = st.editor === 'paint' ? '绘画'
+        : (st.tbKind === 'component' ? '多组件' : '对象');
+    }
+    var tbt = $('mdTbBlockTitle');
+    if (tbt) tbt.textContent = st.editor === 'paint' ? '绘画工具箱' : '建模工具箱';
+    var pbp = $('mdPropsBlockPage');
+    if (pbp) {
+      var cur = document.querySelector('.md-pdock-b.on[data-md-page]');
+      pbp.textContent = cur ? String(cur.textContent || '').trim() : '';
+    }
   }
 
   /* 两块内容的显隐只挂 .md-right 上的 hide-* 类：
@@ -5981,6 +6005,7 @@
     if (right) {
       right.classList.toggle('hide-props', !propsShown());
       right.classList.toggle('hide-tb', !st.showToolbox);
+      right.classList.toggle('hide-both', !propsShown() && !st.showToolbox);
     }
     if (sec) sec.classList.toggle('is-paint', st.tbKind === 'paint');
     syncRightChrome();
@@ -11587,6 +11612,14 @@
     if (t.id === 'mdToolboxToggle') {
       st.showToolbox = !st.showToolbox;
       applyRightPanels();
+      requestRender(0);
+      return;
+    }
+    if (t.dataset.mdShowpanel) {
+      if (t.dataset.mdShowpanel === 'props') st.showProps = true;
+      else st.showToolbox = true;
+      applyRightPanels();
+      paintParams();
       requestRender(0);
       return;
     }
