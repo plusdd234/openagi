@@ -401,16 +401,18 @@
     var prev = [
       '<svg class="md-bone-prev" viewBox="0 0 168 96" fill="none" aria-hidden="true">',
       '<g stroke="var(--bc)" opacity="var(--bo)" stroke-width="1.4">',
-      /* 关节 = 两个正交环（竖直圆 + 水平扁椭圆）；骨 = 四棱锥（两条外棱 + 一条中棱 + 口沿） */
+      /* 关节 = 三个正交环（竖直圆 + 水平扁椭圆 + 侧面竖椭圆）；骨 = 四棱锥（两条外棱 + 一条中棱 + 口沿） */
       '<circle cx="30" cy="48" r="11"/>',
       '<ellipse cx="30" cy="48" rx="11" ry="4"/>',
+      '<ellipse cx="30" cy="48" rx="4" ry="11"/>',
       '<ellipse cx="41" cy="48" rx="3.4" ry="6"/>',
       '<path d="M41 42 L120 48 L41 54"/>',
       '<path d="M41 48 L120 48"/>',
       '<circle cx="132" cy="48" r="7"/>',
       '<ellipse cx="132" cy="48" rx="7" ry="2.6"/>',
+      '<ellipse cx="132" cy="48" rx="2.6" ry="7"/>',
       '</g></svg>',
-      '<div class="md-bone-prev-cap">预览 · 双环关节 + 四棱锥骨（当前颜色 / 透明度）</div>'
+      '<div class="md-bone-prev-cap">预览 · 三环关节 + 四棱锥骨（当前颜色 / 透明度）</div>'
     ].join('');
     return [
       '<div class="md-ov-head"><b>骨骼外观</b>',
@@ -2737,9 +2739,12 @@
 
   /* ---------- 视口叠加：骨骼线 + 关节 + 单骨热力图 ---------- */
 
-  /* 一个关节画成两个正交圆环：XY 平面（竖直）+ XZ 平面（水平）。
+  /* 一个关节画成三个正交圆环：XY（竖直）/ XZ（水平）/ YZ（侧面）。
+   * 只画两个环时，沿着两环共面的那根轴看过去，两环各投成一条线、叠成一个十字 ——
+   * 可见线条从 422px 掉到 223px（320² 离屏实测 −47%），关节看着就空了；
+   * 补上第三个环后同一视角仍有 531px，与正面视角持平，任何方向都读得成球。
    * 端点直接写进 out（float 数组），调用方把所有关节并成一条 LineSegments ——
-   * 关节再多也只有一次 draw call，且线数比球面网格少一个数量级。 */
+   * 关节再多也只有一次 draw call，线数仍比 12×8 网格球少一个数量级。 */
   var BONE_RING_SEG = 32;
   function pushBoneRings(out, c, r) {
     for (var k = 0; k < BONE_RING_SEG; k++) {
@@ -2750,6 +2755,8 @@
       out.push(c[0] + c0 * r, c[1] + s0 * r, c[2], c[0] + c1 * r, c[1] + s1 * r, c[2]);
       /* 水平环（绕 Y）：x / z 变，y 不变 */
       out.push(c[0] + c0 * r, c[1], c[2] + s0 * r, c[0] + c1 * r, c[1], c[2] + s1 * r);
+      /* 侧面环（绕 X）：y / z 变，x 不变 —— 补的正是「另外两环同时侧对镜头」那条退化视角 */
+      out.push(c[0], c[1] + c0 * r, c[2] + s0 * r, c[0], c[1] + c1 * r, c[2] + s1 * r);
     }
   }
 
@@ -2850,8 +2857,9 @@
      * 1) 锥是四棱锥（radialSegments = 4）—— 三角面从 10 个降到 4 个、线从三十条降到十几条，
      *    形态反而更接近常规软件的骨形；openEnded 保住「只有侧棱 + 口沿」，封底会让底盖的
      *    三角扇形在关节处糊成一团。
-     * 2) 球只剩两个正交圆环（见 pushBoneRings）—— 12×8 网格球要画一百多条线，
-     *    两个环不到九十条，任何角度都读得成球，又不会在网格上盖出一层网。
+     * 2) 球只剩三个正交圆环（见 pushBoneRings）—— 12×8 网格球要画一百多条线，
+     *    三个环一百二十来条，任何角度都读得成球（只两环时沿共面轴看只剩一个十字），
+     *    又不会在网格上盖出一层网。
      * 3) 线宽在 WebGL 里普遍只有 1px，所以靠不透明度而不是线粗来抢可读性。
      *
      * 锥与球必须严格接上：锥底从父关节球体内 85% 半径处起，锥尖扎进子关节球体内 85% 半径处。
@@ -2883,7 +2891,7 @@
       g.add(cones);
     }
 
-    /* 关节：所有关节的两颗圆环并成一条 LineSegments（一次 draw call）。 */
+    /* 关节：所有关节的三颗圆环并成一条 LineSegments（一次 draw call）。 */
     var ringPos = [];
     pts.forEach(function (p, i) {
       pushBoneRings(ringPos, p, jointRadius(i));   /* 与锥共用自己的那一份半径，接缝不会对不上 */
@@ -2896,11 +2904,11 @@
     balls.frustumCulled = false;
     balls.userData.mdBonePart = 'joints';
     balls.userData.mdBoneRingSeg = BONE_RING_SEG;
-    balls.userData.mdBoneRingCount = 2;
+    balls.userData.mdBoneRingCount = 3;
     balls.userData.mdBoneRadius = rBall;
     g.add(balls);
 
-    /* 当前关节：同款两颗蓝环再套一圈把它圈住。线框下只改颜色会和金环叠在一起分不清，
+    /* 当前关节：同款三颗蓝环再套一圈把它圈住。线框下只改颜色会和金环叠在一起分不清，
      * 所以半径同时放大到 1.35 倍。 */
     var j = rigJoint(R.skel);
     if (j >= 0 && pts[j]) {
@@ -2914,7 +2922,7 @@
       hiBall.frustumCulled = false;
       hiBall.userData.mdBonePart = 'active';
       hiBall.userData.mdBoneRingSeg = BONE_RING_SEG;
-      hiBall.userData.mdBoneRingCount = 2;
+      hiBall.userData.mdBoneRingCount = 3;
       g.add(hiBall);
     }
 

@@ -8123,7 +8123,7 @@ Connections:  {
         if (!g && o.userData && o.userData.mdPart === 'rigov') g = o;
       });
       if (!g) return null;
-      /* 极简线框：关节是两个正交圆环（LineSegments），骨是开口四棱锥。
+      /* 极简线框：关节是三个正交圆环（LineSegments），骨是开口四棱锥。
        * 两遍扫描：先认出三个部件，再算「锥底到父关节 / 锥尖到子关节」的距离 ——
        * 后者是「父子骨到底接上没有」的唯一硬指标，只数数量看不出断没断。 */
       let conesG = null, ringsG = null, hiG = null;
@@ -8143,7 +8143,7 @@ Connections:  {
       const rBall = ringsG ? (ringsG.userData.mdBoneRadius || 0) : 0;
       const ballVerts = ringsG ? ringsG.geometry.attributes.position.count : 0;
       const hiVerts = hiG ? hiG.geometry.attributes.position.count : 0;
-      /* 顶点数 / (每环段数 × 2 环 × 2 端点) = 关节数；不靠 InstancedMesh.count 反推 */
+      /* 顶点数 / (每环段数 × 环数 × 2 端点) = 关节数；不靠 InstancedMesh.count 反推 */
       const balls = ringSeg ? Math.round(ballVerts / (ringSeg * ringCount * 2)) : 0;
       const hi = hiG ? 1 : 0;
       const cones = conesG ? conesG.count : 0;
@@ -8350,7 +8350,7 @@ Connections:  {
   const b3 = rigUi.bones3d || {};
   check(b3.balls === b3.joints && b3.cones === b3.parented && b3.hi === 1 &&
     b3.dirOk === b3.cones && b3.dirBad === 0,
-    '骨骼形态：每关节两个圆环、父子之间一段四棱锥（锥尖指子关节）、当前关节蓝色双环',
+    '骨骼形态：每关节三个圆环、父子之间一段四棱锥（锥尖指子关节）、当前关节蓝色三环',
     JSON.stringify(b3));
   /* 父子骨必须严格接上：锥底离父关节球心、锥尖离子关节球心，都要短于球半径。
    * 这是「断没断」的硬指标 —— 上一版按 0.86 × 骨长居中放，球半径小时锥尖会停在球外，
@@ -8364,13 +8364,15 @@ Connections:  {
       gapTo: +(b3.gapToMax || 0).toFixed(4),
       ok: b3.gapFromMax > 0 && b3.gapFromMax < b3.rBall && b3.gapToMax < b3.rBall
     }));
-  check(b3.ringCount === 2 && b3.ringSeg === 32 && b3.ballVerts === b3.joints * 128 &&
-    b3.hiVerts === 128 && b3.coneRadial === 4 && b3.coneOpen === 1 &&
+  /* 三环：每关节 3 环 × 32 段 × 2 端点 = 192 个顶点；高亮的那个关节同理。
+   * 补第三环是为了消掉「两个环同时侧对镜头 → 关节退化成一条线」的视角。 */
+  check(b3.ringCount === 3 && b3.ringSeg === 32 && b3.ballVerts === b3.joints * 192 &&
+    b3.hiVerts === 192 && b3.coneRadial === 4 && b3.coneOpen === 1 &&
     b3.coneWire === true && b3.meshParts === 1 && b3.lineParts === 2,
-    '骨骼是极简线框：关节两个正交环（2 环 × 32 段）、骨是开口四棱锥，只有锥一个 mesh',
+    '骨骼是极简线框：关节三个正交环（3 环 × 32 段）、骨是开口四棱锥，只有锥一个 mesh',
     JSON.stringify({
       ringCount: b3.ringCount, ringSeg: b3.ringSeg, ballVerts: b3.ballVerts,
-      expectVerts: b3.joints * 128, hiVerts: b3.hiVerts, coneRadial: b3.coneRadial,
+      expectVerts: b3.joints * 192, hiVerts: b3.hiVerts, coneRadial: b3.coneRadial,
       coneOpen: b3.coneOpen, coneWire: b3.coneWire,
       meshParts: b3.meshParts, lineParts: b3.lineParts
     }));
