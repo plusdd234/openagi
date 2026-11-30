@@ -575,7 +575,7 @@
   function propDockHtml() {
     return [
       ['object', '对象', '对象：名称 / 统计 / 变换 / 能力'],
-      ['material', '材质', '材质：槽位 / 贴图 / AI 材质'],
+      ['material', '材质', '材质：槽位 / 贴图 / UV'],
       ['modifier', '修改器', '修改器：细分 / 镜像 / 加厚'],
       ['component', '组件', '组件：参数与控制器'],
       ['rig', '骨架', '骨架：关节树 / 加骨 / 改父级 / 静止变换'],
@@ -2197,27 +2197,27 @@
    * 排序后的量化多重集来比。相等就说明导出的是**旧 UV**：
    * Tripo 智能 UV 页生成完只是预览，不在网页上点「保存」就导出，拿到的是原 UV。
    * 这一条检查比「对位失败」更靠前、也更准确 —— 对位失败是症状，没保存才是病因。 */
-  function uvAiUvKeySet(uvs, count) {
-    var out = [];
+  /* UV 值集合：去重后比较「用到过哪些 UV」。
+   * 不用多重集 —— Tripo 导出时会按接缝拆顶点，同一个 UV 会重复出现，
+   * 角数对不上是常态；但「有没有新 UV」只取决于值集合，不看重复次数。 */
+  function uvAiUvSet(uvs, count) {
+    var set = Object.create(null), n = 0;
     for (var i = 0; i < count; i++) {
-      out.push(Math.round((uvs[i * 2] || 0) * 1e4) + ',' + Math.round((uvs[i * 2 + 1] || 0) * 1e4));
+      var k = Math.round((uvs[i * 2] || 0) * 1e3) + ',' + Math.round((uvs[i * 2 + 1] || 0) * 1e3);
+      if (!set[k]) { set[k] = 1; n++; }
     }
-    out.sort();
-    return out;
+    return { set: set, n: n };
   }
   function uvAiUvSame(geo, mesh) {
     try {
       var uvA = geo && geo.getAttribute ? geo.getAttribute('uv') : null;
       if (!uvA || !mesh || !mesh.uvs) return false;
-      var mine = uvAiUvKeySet(mesh.uvs, Math.floor(mesh.uvs.length / 2));
-      var theirs = uvAiUvKeySet([].concat.apply([], (function () {
-        var arr = [];
-        for (var i = 0; i < uvA.count; i++) arr.push([uvA.getX(i), uvA.getY(i)]);
-        return arr;
-      })()), uvA.count);
-      /* 角数不同就不是「原样退回」，交给对位去判断 */
-      if (mine.length !== theirs.length) return false;
-      for (var k = 0; k < mine.length; k++) if (mine[k] !== theirs[k]) return false;
+      var flat = new Array(uvA.count * 2);
+      for (var i = 0; i < uvA.count; i++) { flat[i * 2] = uvA.getX(i); flat[i * 2 + 1] = uvA.getY(i); }
+      var A = uvAiUvSet(mesh.uvs, Math.floor(mesh.uvs.length / 2));
+      var B = uvAiUvSet(flat, uvA.count);
+      if (!A.n || !B.n || A.n !== B.n) return false;
+      for (var k in A.set) if (!B.set[k]) return false;
       return true;
     } catch (e) { return false; }
   }
@@ -2298,12 +2298,14 @@
         }
       }
     }
-    if (!isFinite(lo[0])) return { c: [0, 0, 0], s: 1 };
-    var d = Math.sqrt(Math.pow(hi[0] - lo[0], 2) + Math.pow(hi[1] - lo[1], 2) + Math.pow(hi[2] - lo[2], 2));
+    if (!isFinite(lo[0])) return { c: [0, 0, 0], s: 1, diag: 0, ext: [0, 0, 0] };
+    var ext = [hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]];
+    var d = Math.sqrt(ext[0] * ext[0] + ext[1] * ext[1] + ext[2] * ext[2]);
     return {
       c: [(lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2, (lo[2] + hi[2]) / 2],
       s: d > 1e-9 ? d : 1,
-      diag: d
+      diag: d,
+      ext: ext
     };
   }
 
@@ -2330,8 +2332,47 @@
   /* 6 种顶点对应：Tripo 的绕序 / 起点都可能和原来不同 */
   var UV_AI_PERMS = [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]];
 
-  function uvAiMatchOnce(meshTris, tripoTris, tol) {
-    var cell = Math.max(tol, 1e-6);
+  /* 24 个正交朝向（8 个轴置换 × 3 个右手系符号组合，行列式 +1）。
+   * Tripo 导出前会把模型「居中 + 缩放到 0–1 高度」，还会顺手把朝向摆正 ——
+   * 实测它把模型绕 Y 转了 90°：只做包围盒归一化（平移 + 缩放）对不上，
+   * 7139 个三角一个也匹配不到，用户看到的就是「生成完了 UV 还是旧的」。
+   * 对位前把候选朝向都试一遍，取匹配数最多的那个；UV 本身不跟着转。 */
+  var UV_AI_ROTATIONS = (function () {
+    var perms = UV_AI_PERMS, out = [];
+    for (var pi = 0; pi < perms.length; pi++) {
+      for (var s = 0; s < 8; s++) {
+        var sg = [s & 1 ? -1 : 1, s & 2 ? -1 : 1, s & 4 ? -1 : 1];
+        var m = [0, 1, 2].map(function (i) {
+          return [0, 1, 2].map(function (j) { return perms[pi][i] === j ? sg[i] : 0; });
+        });
+        var det = m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1]) -
+          m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0]) +
+          m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0]);
+        if (det <= 0) continue;   /* 镜像会把左右面翻过去，不是同一个模型 */
+        out.push({ m: m, name: m.map(function (r) { return r.join(''); }).join('|') });
+      }
+    }
+    return out;   /* 第 0 个是单位阵：没转的模型一次命中，不付额外代价 */
+  })();
+
+  function uvAiRotateTris(tris, m) {
+    var out = new Array(tris.length);
+    for (var i = 0; i < tris.length; i++) {
+      var t = tris[i], q = [[0, 0, 0], [0, 0, 0], [0, 0, 0]];
+      for (var j = 0; j < 3; j++) {
+        var p = t.p[j];
+        q[j] = [
+          m[0][0] * p[0] + m[0][1] * p[1] + m[0][2] * p[2],
+          m[1][0] * p[0] + m[1][1] * p[1] + m[1][2] * p[2],
+          m[2][0] * p[0] + m[2][1] * p[1] + m[2][2] * p[2]
+        ];
+      }
+      out[i] = { p: q, uv: t.uv, corners: t.corners };
+    }
+    return out;
+  }
+
+  function uvAiMatchOnce(meshTris, tripoTris, tol) {    var cell = Math.max(tol, 1e-6);
     var grid = Object.create(null);
     for (var i = 0; i < tripoTris.length; i++) {
       var c0 = uvAiCentroid(tripoTris[i]);
@@ -2377,6 +2418,140 @@
 
   /* 把 Tripo 返回的几何对位写进 mesh.uvs（不落地，先算出来）。
    * pack = { geo, matrix }；返回 { ok, uvs, tris, tol } 或 { ok:false, why, diag }。 */
+  /* ============ 阶段二：最近曲面转移（拓扑对不上时用） ============
+   * 逐三角对位要求「拓扑一致」。实测 Tripo 智能 UV 会重新网格化：
+   * 一个 6817 面的网格（5607 四边面 + 1210 三角）我们按扇形三角化成 12424 个三角，
+   * 它只吐回 7139 个三角 —— 面数与形状都变了，逐三角对位天然对不上（实测只对上 3 个）。
+   * 这时改用**最近曲面转移**：不要求拓扑一致，只要求形状一致。
+   *   对原网格每个面：在空间哈希里找「各顶点到该三角最近点距离平方和最小」的那片 Tripo 三角，
+   *   再把该面每个角投影上去，按重心坐标插值出 UV。
+   * 为什么按面而不是按角独立找：接缝两侧顶点在 3D 上是同一个位置，
+   * 按角独立找会让同一个面的几个角分别粘到接缝两边，UV 直接被撕开。
+   * 按面挑一片能保证「一个面只落在一个岛上」；跨接缝的面仍可能取到对面岛 ——
+   * 同一位置两套 UV 不看原 UV 无法选边，这是位置法的固有局限。 */
+
+  function uvAiClosestTri(p, a, b, c) {
+    var abx = b[0] - a[0], aby = b[1] - a[1], abz = b[2] - a[2];
+    var acx = c[0] - a[0], acy = c[1] - a[1], acz = c[2] - a[2];
+    var apx = p[0] - a[0], apy = p[1] - a[1], apz = p[2] - a[2];
+    var d1 = abx * apx + aby * apy + abz * apz;
+    var d2 = acx * apx + acy * apy + acz * apz;
+    if (d1 <= 0 && d2 <= 0) return { d2: apx * apx + apy * apy + apz * apz, l: [1, 0, 0] };
+    var bpx = p[0] - b[0], bpy = p[1] - b[1], bpz = p[2] - b[2];
+    var d3 = abx * bpx + aby * bpy + abz * bpz;
+    var d4 = acx * bpx + acy * bpy + acz * bpz;
+    if (d3 >= 0 && d4 <= d3) return { d2: bpx * bpx + bpy * bpy + bpz * bpz, l: [0, 1, 0] };
+    var vc = d1 * d4 - d3 * d2;
+    if (vc <= 0 && d1 >= 0 && d3 <= 0) {
+      var v = d1 / (d1 - d3);
+      var qx = apx - abx * v, qy = apy - aby * v, qz = apz - abz * v;
+      return { d2: qx * qx + qy * qy + qz * qz, l: [1 - v, v, 0] };
+    }
+    var cpx = p[0] - c[0], cpy = p[1] - c[1], cpz = p[2] - c[2];
+    var d5 = abx * cpx + aby * cpy + abz * cpz;
+    var d6 = acx * cpx + acy * cpy + acz * cpz;
+    if (d6 >= 0 && d5 <= d6) return { d2: cpx * cpx + cpy * cpy + cpz * cpz, l: [0, 0, 1] };
+    var vb = d5 * d2 - d1 * d6;
+    if (vb <= 0 && d2 >= 0 && d6 <= 0) {
+      var w1 = d2 / (d2 - d6);
+      var rx = apx - acx * w1, ry = apy - acy * w1, rz = apz - acz * w1;
+      return { d2: rx * rx + ry * ry + rz * rz, l: [1 - w1, 0, w1] };
+    }
+    var va = d3 * d6 - d5 * d4;
+    if (va <= 0 && (d4 - d3) >= 0 && (d5 - d6) >= 0) {
+      var w2 = (d4 - d3) / ((d4 - d3) + (d5 - d6));
+      var sx = b[0] - p[0] + (c[0] - b[0]) * w2, sy = b[1] - p[1] + (c[1] - b[1]) * w2, sz = b[2] - p[2] + (c[2] - b[2]) * w2;
+      return { d2: sx * sx + sy * sy + sz * sz, l: [0, 1 - w2, w2] };
+    }
+    var denom = 1 / (va + vb + vc);
+    var vv = vb * denom, ww = vc * denom;
+    var px = apx - abx * vv - acx * ww, py = apy - aby * vv - acy * ww, pz = apz - abz * vv - acz * ww;
+    return { d2: px * px + py * py + pz * pz, l: [1 - vv - ww, vv, ww] };
+  }
+
+  function uvAiMapBySurface(pack, mesh) {
+    var got = uvAiTrisFromGeo(pack.geo, pack.matrix);
+    if (got.err) return { ok: false, why: got.err };
+    var T = got.tris;
+    if (!T.length) return { ok: false, why: '返回的模型没有三角面' };
+    /* 两边各自按包围盒归一化再比 —— 这一步不能省：
+     * Tripo 返回的顶点在**世界空间**（节点矩阵已烘进去），原网格顶点在**局部空间**，
+     * 节点有位移 / 缩放时两者差着一个变换，直接比距离会一个面都搜不到（实测结果全 0）。
+     * 归一化只服务于「找最近」，写回用的是 Tripo 的原始 UV。 */
+    var bb = uvAiBboxOf(T);
+    var Tn = uvAiNorm(T, bb);
+    var meshBb = uvAiBboxOf(uvAiTrisFromMesh(mesh));
+    var invS = 1 / (meshBb.s || 1);
+    var cell = Math.max(1e-6, 1 / 48);
+    var grid = Object.create(null);
+    for (var i = 0; i < Tn.length; i++) {
+      var c0 = uvAiCentroid(Tn[i]);
+      var k0 = Math.floor(c0[0] / cell) + ',' + Math.floor(c0[1] / cell) + ',' + Math.floor(c0[2] / cell);
+      (grid[k0] || (grid[k0] = [])).push(i);
+    }
+    var off = mesh.faceOffsets, fi = mesh.faceIndices, P = mesh.positions;
+    var nF = Math.max(0, (off.length - 1) | 0);
+    if (!nF) return { ok: false, why: '当前网格没有面' };
+    var out = new Float32Array(mesh.uvs ? mesh.uvs.length : 0);
+    var worst = 0, miss = 0;
+    for (var f = 0; f < nF; f++) {
+      var a0 = off[f] | 0, b0 = off[f + 1] | 0;
+      if (b0 - a0 < 3) continue;
+      var cs = [], ps = [], cx = 0, cy = 0, cz = 0, k;
+      for (k = a0; k < b0; k++) {
+        var vi = fi[k];
+        var p = [
+          (P[vi * 3] - meshBb.c[0]) * invS,
+          (P[vi * 3 + 1] - meshBb.c[1]) * invS,
+          (P[vi * 3 + 2] - meshBb.c[2]) * invS
+        ];
+        cs.push(k); ps.push(p);
+        cx += p[0]; cy += p[1]; cz += p[2];
+      }
+      cx /= ps.length; cy /= ps.length; cz /= ps.length;
+      var bx = Math.floor(cx / cell), by = Math.floor(cy / cell), bz = Math.floor(cz / cell);
+      var cand = [], ring;
+      for (ring = 1; ring <= 4 && !cand.length; ring++) {
+        for (var dx = -ring; dx <= ring; dx++) {
+          for (var dy = -ring; dy <= ring; dy++) {
+            for (var dz = -ring; dz <= ring; dz++) {
+              var b2 = grid[(bx + dx) + ',' + (by + dy) + ',' + (bz + dz)];
+              if (b2) for (var bi2 = 0; bi2 < b2.length; bi2++) cand.push(b2[bi2]);
+            }
+          }
+        }
+      }
+      if (!cand.length) { miss++; continue; }
+      /* 候选太多时先按质心距离留最近的一批：一个面查几千片三角没有意义 */
+      if (cand.length > 320) {
+        cand.sort(function (x1, x2) {
+          var q1 = uvAiCentroid(Tn[x1]), q2 = uvAiCentroid(Tn[x2]);
+          var e1 = Math.pow(q1[0] - cx, 2) + Math.pow(q1[1] - cy, 2) + Math.pow(q1[2] - cz, 2);
+          var e2 = Math.pow(q2[0] - cx, 2) + Math.pow(q2[1] - cy, 2) + Math.pow(q2[2] - cz, 2);
+          return e1 - e2;
+        });
+        cand.length = 320;
+      }
+      var bestT = -1, bestCost = Infinity;
+      for (var ci2 = 0; ci2 < cand.length; ci2++) {
+        var tr = Tn[cand[ci2]], cost = 0;
+        for (var j0 = 0; j0 < ps.length; j0++) cost += uvAiClosestTri(ps[j0], tr.p[0], tr.p[1], tr.p[2]).d2;
+        if (cost < bestCost) { bestCost = cost; bestT = cand[ci2]; }
+      }
+      if (bestT < 0) { miss++; continue; }
+      var tb = Tn[bestT];
+      var w0 = Math.sqrt(bestCost / Math.max(1, ps.length));
+      if (w0 > worst) worst = w0;
+      for (var j1 = 0; j1 < ps.length; j1++) {
+        var rr = uvAiClosestTri(ps[j1], tb.p[0], tb.p[1], tb.p[2]);
+        var l0 = rr.l[0], l1 = rr.l[1], l2 = rr.l[2];
+        out[cs[j1] * 2] = l0 * tb.uv[0][0] + l1 * tb.uv[1][0] + l2 * tb.uv[2][0];
+        out[cs[j1] * 2 + 1] = l0 * tb.uv[0][1] + l1 * tb.uv[1][1] + l2 * tb.uv[2][1];
+      }
+    }
+    return { ok: true, uvs: out, mode: 'surface', tris: nF, miss: miss, worst: +worst.toFixed(4) };
+  }
+
   function uvAiMapUvs(pack, mesh) {
     if (!pack || !pack.geo) return { ok: false, why: '没有取到返回的网格' };
     var got = uvAiTrisFromGeo(pack.geo, pack.matrix);
@@ -2386,52 +2561,93 @@
 
     var tripoRaw = got.tris;
     var bbT = uvAiBboxOf(tripoRaw), bbM = uvAiBboxOf(meshTris);
-    var tripoN = uvAiNorm(tripoRaw, bbT), meshN = uvAiNorm(meshTris, bbM);
+    var meshN = uvAiNorm(meshTris, bbM);
 
     /* 容差按归一化后的对角线（=1）取；先严后宽。
      * 太宽会把邻近的相似三角错认成对方 —— 所以上限只到 0.5% 对角线。 */
     var tols = [0.0015, 0.005];
+
+    /* 朝向排序：Tripo 导出时会把模型摆正（实测会绕 Y 转 90°），只做包围盒归一化对不上。
+     * 先用归一化后的三向尺寸给 24 个朝向算误差——转错了三个方向不可能同时对上，
+     * 所以正确的那个一定排在最前面，通常 1 次就命中，不会每次把 24 个全跑一遍。 */
+    var extT = bbT.ext || [0, 0, 0], extM = bbM.ext || [0, 0, 0];
+    var cand = UV_AI_ROTATIONS.map(function (rot, idx) {
+      var score = 0;
+      for (var k = 0; k < 3; k++) {
+        var v = 0;
+        for (var j = 0; j < 3; j++) v += Math.abs(rot.m[k][j]) * extT[j];
+        score = Math.max(score, Math.abs(v / bbT.s - extM[k] / bbM.s));
+      }
+      return { rot: rot, idx: idx, score: score };
+    });
+    cand.sort(function (a, b) { return a.score - b.score || a.idx - b.idx; });
+
     var best = null;
-    for (var ti2 = 0; ti2 < tols.length; ti2++) {
-      var asg = uvAiMatchOnce(meshN, tripoN, tols[ti2]);
-      if (!best || asg.length > best.assign.length) best = { assign: asg, tol: tols[ti2] };
-      if (asg.length === meshTris.length) break;
+    for (var ci = 0; ci < cand.length; ci++) {
+      /* 尺寸差超过 6% 对角线的候选不可能对上；排好序后可以直接收手 */
+      if (best && cand[ci].score > 0.06 && best.assign.length) break;
+      var raw = uvAiRotateTris(tripoRaw, cand[ci].rot.m);
+      var tripoN = uvAiNorm(raw, uvAiBboxOf(raw));
+      for (var ti2 = 0; ti2 < tols.length; ti2++) {
+        var asg = uvAiMatchOnce(meshN, tripoN, tols[ti2]);
+        if (!best || asg.length > best.assign.length) {
+          best = { assign: asg, tol: tols[ti2], rot: cand[ci].rot.name };
+        }
+        if (asg.length === meshTris.length) break;
+      }
+      if (best && best.assign.length === meshTris.length) break;
+    }
+
+    /* 四边面统计：这个网格是「四边面为主」的（截图里 6817 面 / 6322 点 / 13125 边
+     * 就是典型的四边面拓扑）。我们这边按扇形把四边面三角化成 2 个三角，
+     * 所以「原网格 12424 三角」不是笔误 —— 12424 = 5607 四边面 × 2 + 1210 三角。
+     * 但 Tripo 只会吐三角形；若它换了对角线或重新网格化，逐三角对位就必然失败。
+     * 把这份账记进诊断，用户一眼能看出「差得大」是三角化口径不同还是真重网格化。 */
+    var quadN = 0, triOnlyN = 0, ngonN = 0, ff;
+    for (ff = 0; ff < mesh.faceOffsets.length - 1; ff++) {
+      var cn = (mesh.faceOffsets[ff + 1] | 0) - (mesh.faceOffsets[ff] | 0);
+      if (cn === 4) quadN++; else if (cn === 3) triOnlyN++; else if (cn > 4) ngonN++;
     }
 
     var diag = {
       tripoTris: tripoRaw.length,
       meshTris: meshTris.length,
+      meshFaces: ff,
+      quads: quadN,
+      trisOnly: triOnlyN,
+      ngons: ngonN,
       matched: best ? best.assign.length : 0,
       tol: best ? best.tol : 0,
+      rot: best ? best.rot : '',
       tripoDiag: bbT.diag != null ? +Number(bbT.diag).toFixed(3) : 0,
       meshDiag: bbM.diag != null ? +Number(bbM.diag).toFixed(3) : 0
     };
 
-    if (!best || !best.assign.length) {
-      return {
-        ok: false, diag: diag,
-        why: '一个三角都没对上（Tripo 返回 ' + diag.tripoTris + ' 面，原网格 ' + diag.meshTris + ' 面）'
-      };
-    }
-    if (best.assign.length !== meshTris.length) {
-      return {
-        ok: false, diag: diag,
-        why: '只对上 ' + diag.matched + ' / ' + diag.meshTris + ' 个三角（Tripo 返回 ' +
-          diag.tripoTris + ' 面 / 原网格 ' + diag.meshTris + ' 面），说明它重新网格化过'
-      };
+    /* 拓扑完全一致 → 逐三角对位（保真度最高：每个角拿到它自己那个角的 UV） */
+    if (best && best.assign.length === meshTris.length) {
+      var out = new Float32Array(mesh.uvs ? mesh.uvs.length : 0);
+      for (var a2 = 0; a2 < best.assign.length; a2++) {
+        var rec = best.assign[a2];
+        var mt2 = meshTris[rec.m], tt2 = tripoRaw[rec.ti];
+        for (var j2 = 0; j2 < 3; j2++) {
+          var uv = tt2.uv[rec.pm[j2]];
+          out[mt2.corners[j2] * 2] = uv[0];
+          out[mt2.corners[j2] * 2 + 1] = uv[1];
+        }
+      }
+      return { ok: true, uvs: out, tris: best.assign.length, mode: 'exact', tol: best.tol, diag: diag };
     }
 
-    var out = new Float32Array(mesh.uvs ? mesh.uvs.length : 0);
-    for (var a2 = 0; a2 < best.assign.length; a2++) {
-      var rec = best.assign[a2];
-      var mt2 = meshTris[rec.m], tt2 = tripoRaw[rec.ti];
-      for (var j2 = 0; j2 < 3; j2++) {
-        var uv = tt2.uv[rec.pm[j2]];
-        out[mt2.corners[j2] * 2] = uv[0];
-        out[mt2.corners[j2] * 2 + 1] = uv[1];
-      }
+    /* 拓扑对不上（Tripo 重新网格化）→ 按最近曲面转移。
+     * 逐三角对位在这种情况下本来就不可能成立：只对上 ' + 0 + ' 个三角很正常，
+     * 与其报错退回新对象，不如按形状把 UV 搬过去。 */
+    var surf = uvAiMapBySurface(pack, mesh);
+    if (surf.ok) {
+      surf.diag = diag;
+      surf.partial = best ? best.assign.length : 0;
+      return surf;
     }
-    return { ok: true, uvs: out, tris: best.assign.length, tol: best.tol, diag: diag };
+    return { ok: false, diag: diag, why: surf.why || 'UV 转移失败' };
   }
 
   /* 从 GLB 字节里抠出第一个网格：几何 + 它的世界矩阵。
@@ -2511,26 +2727,43 @@
       /* 只导这一个对象：把整个场景传上去既慢又会被 Tripo 当成多部件拒绝 */
       var pack = await exportSelectedBytesImpl([node.id]);
       if (!pack || !pack.dataURL) throw new Error('导出当前对象失败');
-      uvAiSetMsg('正在上传到 Tripo…');
-      setStatus('AI 生成 UV：上传到 Tripo（单部件，三角面 ≤ 8 万）…');
-      var r = await global.wfTripoWebUv(pack.dataURL, { name: baseName + '.glb', timeoutSec: 900 });
-      if (!r || !r.url) throw new Error('Tripo 返回里没有文件地址');
-      uvAiSetMsg('正在取回并解析…');
-      setStatus('AI 生成 UV：取回结果…');
-      var buf = await tripoUvPullBytes(r.url);
-      var got = await uvAiMeshFromGlb(buf);
 
-      /* 先查「有没有新 UV」：Tripo 智能 UV 生成完只是预览，网页上不点「保存」就导出，
-       * 拿到的是旧 UV。这一条比后面的对位失败更接近病因 —— 直接说清楚，
-       * 不要把一个「没保存」的问题报成「拓扑对不上」，更不要把旧 UV 当新结果导进来。 */
-      if (uvAiUvSame(got.geo, mesh)) {
-        var why0 = 'Tripo 返回的 UV 与原来完全一致：网页端没点「保存」（免费可重试 3 次），导出的是旧 UV';
+      /* Tripo 智能 UV 有 3 次免费机会，每次生成完只是「预览」：
+       * 不在网页上点「保存」，导出的仍是原 UV。助手会先点保存再导出，
+       * 但保存没生效时它不一定能确认，所以这里按**结果**验收：
+       * 拿回旧 UV 就用「免费重试」在同一任务里再来一次（不重新上传），
+       * 三次都旧才认输 —— 绝不把旧 UV 当新结果写回。 */
+      var UV_AI_TRIES = 3;
+      var got = null, buf = null, stale = 0;
+      for (var attempt = 1; attempt <= UV_AI_TRIES; attempt++) {
+        var viaRetry = attempt > 1 && typeof global.wfTripoWebUvRetry === 'function';
+        uvAiSetMsg(attempt === 1 ? '正在上传到 Tripo…'
+          : viaRetry ? '第 ' + attempt + ' 次生成（Tripo「免费重试」，上次拿回旧 UV）…'
+            : '第 ' + attempt + ' 次生成（上次拿回旧 UV）…');
+        setStatus(attempt === 1
+          ? 'AI 生成 UV：上传到 Tripo（单部件，三角面 ≤ 8 万）…'
+          : 'AI 生成 UV：第 ' + attempt + ' 次生成（Tripo 免费 3 次，上次拿回旧 UV）…', attempt > 1);
+        var r = viaRetry
+          ? await global.wfTripoWebUvRetry({ timeoutSec: 900 })
+          : await global.wfTripoWebUv(pack.dataURL, { name: baseName + '.glb', timeoutSec: 900 });
+        if (!r || !r.url) throw new Error('Tripo 返回里没有文件地址');
+        uvAiSetMsg('正在取回并解析…');
+        setStatus('AI 生成 UV：取回结果…');
+        var bytes = await tripoUvPullBytes(r.url);
+        var gotOne = await uvAiMeshFromGlb(bytes);
+        /* 原 UV 是「没保存」的症状，不是可以接受的结果：换一次生成机会再来 */
+        if (uvAiUvSame(gotOne.geo, mesh)) { stale++; continue; }
+        got = gotOne; buf = bytes;
+        break;
+      }
+      if (!got) {
+        var why0 = '连续 ' + stale + ' 次拿回的都是旧 UV（与原来一模一样）：Tripo 网页端生成后没有点「保存」（免费生成 3 次）';
         uvAiSetMsg(why0);
         setStatus('AI 生成 UV：' + why0, true);
         return false;
       }
 
-      /* 结果按纹理生成同样的路子入库：先落资产库，需要新对象时才从库里追加。
+      /* 结果按纹理生成同样的路子入库：不管写不写得回去先落一份。
        * 入库失败不阻断主流程 —— 写回当前网格只需要内存里的字节。 */
       var outUrl = '';
       var saved = null;
@@ -2561,36 +2794,40 @@
         if (!okEdit) throw new Error('写入 UV 失败');
         if (st.uv) { st.uv.faceCache = null; st.uv.ghostCache = null; }
         paintParams();
+        /* 材质页的 UV 布局图是一张独立 canvas：paintParams 会重建面板 DOM，
+         * 不重画的话面板上留着的仍是上一次（旧）的布局，用户会以为没写进去。 */
+        if (st.propPage === 'material') uvMapDraw();
         if (savedId) paintDock();
         requestRender(0);
-        uvAiSetMsg('已写回当前对象（' + res.tris + ' 个三角）· ' + secs +
+        /* 一定要说清是「逐三角精确对位」还是「按最近曲面转移」：
+         * 前者每个角拿到原角 UV，后者是插值出来的（接缝附近可能有个别面偏移）。
+         * 四边面账也报出来 —— 用户看到「6817 面 / 12424 三角 / Tripo 7139」时
+         * 需要知道那是三角化口径差，不是我们数错了。 */
+        var dg0 = res.diag || {};
+        var modeTxt = res.mode === 'surface'
+          ? ('按最近曲面转移（Tripo 重新网格化：原 ' + (dg0.meshFaces || '?') + ' 面 = ' +
+             (dg0.quads || 0) + ' 四边面 + ' + (dg0.trisOnly || 0) + ' 三角 → 我们三角化 ' +
+             (dg0.meshTris || '?') + ' 个，Tripo 返回 ' + (dg0.tripoTris || '?') + ' 个）')
+          : ('逐三角精确对位（' + res.tris + ' 个三角）');
+        uvAiSetMsg('已写回当前对象：' + modeTxt + ' · ' + secs +
           (savedId ? '，结果也存进模型库' : '（未入库：资产库不可写）'));
-        setStatus('AI 生成 UV 完成：「' + baseName + '」已换成 Tripo 展开的 UV · ' + secs +
+        setStatus('AI 生成 UV 完成：「' + baseName + '」已换成 Tripo 展开的 UV（' +
+          (res.mode === 'surface' ? '曲面转移' : '精确对位') + '）· ' + secs +
           (savedId ? '，模型库里有「' + baseName + '_UV」可随时置于' : '') + '（Ctrl+Z 可撤销）');
         return true;
       }
 
-      /* 拓扑不同 → 不硬写，改成「作为新对象导入」，把原因写清楚。
-       * 与既有的「Tripo 智能 UV（上传模型）」完全同一条路：从库里 appendAsset。 */
-      /* 把诊断写进提示与状态行：下次再出问题，用户直接念出这行就能定位 */
+      /* 拓扑对不上就到此为止：**不要**把结果自动导成新对象。
+       * 以前这里会 appendAsset / importPlainModel 往大纲里塞一个新模型，
+       * 用户看到的是「多了一个对象、UV 还是旧的」——比不做更迷惑。
+       * 结果本身仍留在模型库里（已入库的话），要不要手动置于由用户决定。 */
       var dg = res.diag || {};
       var dgTxt = 'Tripo ' + (dg.tripoTris || '?') + ' 面 / 原网格 ' + (dg.meshTris || '?') + ' 面' +
         (dg.tripoDiag ? '，对角线 ' + dg.tripoDiag + ' vs ' + dg.meshDiag : '');
-      uvAiSetMsg(res.why + '，改为作为新对象导入（' + dgTxt + '）');
-      setStatus('AI 生成 UV：' + res.why + '，改为导入为新对象…');
-      if (savedId && typeof appendAsset === 'function') {
-        await appendAsset(savedId, { levelName: baseName + ' · UV' });
-        uvAiSetMsg('已作为新对象导入：' + baseName + '_UV · ' + secs);
-        setStatus('AI 生成 UV：' + res.why + '，已作为新对象「' + baseName + '_UV」导入 · ' + secs);
-        return true;
-      }
-      var file = null;
-      try { file = new File([buf], baseName + '_UV.glb', { type: 'model/gltf-binary' }); } catch (e) { file = null; }
-      if (!file || typeof importPlainModel !== 'function') throw new Error(res.why);
-      await importPlainModel(file, baseName + '_UV');
-      uvAiSetMsg('已作为新对象导入：' + baseName + '_UV · ' + secs);
-      setStatus('AI 生成 UV：' + res.why + '，已作为新对象「' + baseName + '_UV」导入 · ' + secs);
-      return true;
+      var tail = savedId ? '；结果已存入模型库，可手动置于' : '；结果未能入库';
+      uvAiSetMsg(res.why + '，未改动当前对象（' + dgTxt + '）' + tail);
+      setStatus('AI 生成 UV：' + res.why + '，当前对象未改动' + tail, true);
+      return false;
     } catch (e) {
       var m = String((e && e.message) || e);
       uvAiSetMsg('失败：' + m);
@@ -3061,7 +3298,6 @@
         '</div>',
         /* UV 布局总览：紧接材质槽，一眼看清这张贴图被铺成什么样（利用率 / 岛形状 / 留白） */
         uvMapSectionHtml(),
-        aiTexSectionHtml(),
         '<div class="md-sec">',
         '<div class="md-h2">UV</div>',
         '<div class="md-sec-b">',
@@ -5433,51 +5669,6 @@
     return names[i] || ('插槽 ' + (i + 1));
   }
 
-  /* ---------------- AI 材质（选中对象 → 生图 → 贴图） ----------------
-   * 流程照抄 tripostudio 的网页纹理链路（2026-11-22）：
-   *   截视口（可选参考）→ Tripo 网页生图（wfTripoWebImage → 8790/generate，
-   *   网页自动化）或当前图像引擎（wfImage：本地 ComfyUI / 云端 API）→
-   *   拉回像素（loadImageForCanvas 走 relay，防 canvas 跨域污染）→
-   *   写 node.surface（节点级覆盖）→ slotEdit 落一条历史。
-   * 为什么写 node.surface 不写 doc.materials.slotMaps：材质库是文档级的，
-   * 直接写槽会让共享同槽的其他对象一起换脸（见 applyComponentSurface 注释）；
-   * 节点级覆盖也天然兼容组件表面（头模的皮肤贴图不会被 AI 图洗掉 undo 不了的问题
-   * —— 覆盖走 applyNodeSurface，排在组件表面之后，后写的赢）。 */
-  function aiTexState() {
-    if (!st.aiTex) st.aiTex = { prompt: '', ref: false, src: 'tripo', busy: false };
-    return st.aiTex;
-  }
-
-  function aiTexSectionHtml() {
-    var s = aiTexState();
-    var node = st.node;
-    if (!node) return '';
-    var has = !!(node.surface && node.surface.map);
-    var uvOk = true;
-    try {
-      var mesh = SeedModel.Scene.getMesh(st.doc, node);
-      uvOk = !mesh || SeedModel.Mesh.hasUV(mesh);
-    } catch (e) { uvOk = true; }
-    return '<div class="md-sec">' +
-      '<div class="md-h2">AI 材质（当前对象）</div>' +
-      '<div class="md-sec-b">' +
-      (has ? '<div class="md-note">已按对象覆盖贴图（优先于材质槽底图与组件表面）。</div>' : '') +
-      (!uvOk ? '<div class="md-warn">该网格还没有 UV：贴图铺不开会整面拉花，先在 UV 编辑器里展开（盒投影）。</div>' : '') +
-      '<label class="md-row1"><span>描述</span><input type="text" data-md-aitex="prompt" value="' + esc(s.prompt) + '" placeholder="例：风化的青铜金属，划痕，绿锈"></label>' +
-      '<label class="md-row1"><span>来源</span><select data-md-aitex="src">' +
-      '<option value="tripo"' + (s.src === 'tripo' ? ' selected' : '') + '>Tripo 网页生图</option>' +
-      '<option value="engine"' + (s.src === 'engine' ? ' selected' : '') + '>当前图像引擎</option>' +
-      '</select></label>' +
-      '<label class="md-ai-ref" title="把当前视口画面作为参考图（图生图）">' +
-      '<input type="checkbox" data-md-aitex="ref"' + (s.ref ? ' checked' : '') + '>' +
-      '<span>以当前视口画面为参考</span></label>' +
-      '<button type="button" class="md-wide" data-md-act="ai-tex-gen"' + (s.busy ? ' disabled' : '') + '>' +
-      (s.busy ? '生成中…（约 1–3 分钟）' : '生成贴图并应用') + '</button>' +
-      (has ? '<button type="button" class="md-wide" data-md-act="ai-tex-clear">移除 AI 贴图（回到材质槽底图）</button>' : '') +
-      '<div class="md-note">Tripo 走网页账号：先在「浏览器」App 登录 Tripo 并停在生图页；图像引擎走设置里的图像模型。贴图只属于当前对象，随文档保存。</div>' +
-      '</div></div>';
-  }
-
   /* ---------------- Tripo 智能 UV（上传模型 → 自动展开） ----------------
    * Tripo 网页的「智能 UV」只接受单部件模型，展开后会消耗积分 / 试用次数。
    * 这里只负责三件事：读本地文件 → 交给本地 Tripo 助手（wfTripoWebUv → 8790/uv）
@@ -6010,75 +6201,6 @@
       cv.getContext('2d').drawImage(img, 0, 0, cv.width, cv.height);
       return cv.toDataURL('image/png');
     });
-  }
-
-  function aiTexBusyUi(busy) {
-    var s = aiTexState();
-    s.busy = busy;
-    var btn = document.querySelector('[data-md-act="ai-tex-gen"]');
-    if (btn) {
-      btn.disabled = busy;
-      btn.textContent = busy ? '生成中…（约 1–3 分钟）' : '生成贴图并应用';
-    }
-  }
-
-  async function doGenMaterial() {
-    var s = aiTexState();
-    if (s.busy) return;
-    if (!st.doc || !st.node) { setStatus('先选中一个对象', true); return; }
-    var prompt = String(s.prompt || '').trim();
-    if (!prompt) { setStatus('先填一句贴图描述', true); return; }
-    if (s.src === 'tripo' && typeof wfTripoWebImage !== 'function') {
-      setStatus('生图运行时未加载（blueprint-runtime.js）', true); return;
-    }
-    aiTexBusyUi(true);
-    var t0 = Date.now();
-    var node = st.node;
-    try {
-      var refs = s.ref ? [aiTexRefShot()] : [];
-      if (s.ref && !refs[0]) throw new Error('拿不到视口画面');
-      var enriched = prompt + '，无缝贴图，四方连续，无接缝，均匀光照，无阴影，高细节';
-      var src = '';
-      if (s.src === 'tripo') {
-        setStatus('Tripo 网页生成中…（首次可能要 1–3 分钟）');
-        var r = await wfTripoWebImage(enriched, refs, {
-          ratio: '1:1',
-          mode: refs.length ? 'image' : 'text',
-          timeoutSec: 300
-        });
-        src = r && r.url;
-        if (!src) throw new Error('Tripo 没有返回图片地址');
-      } else {
-        setStatus('图像引擎生成中…');
-        src = await wfImage(enriched, refs[0] || '', { timeoutSec: 300 });
-        if (!src) throw new Error('图像引擎没有返回图片');
-      }
-      setStatus('贴图拉回中…');
-      var dataUrl = await aiTexNormalize(src);
-      var ok = slotEdit('AI 生成材质', function () {
-        node.surface = { map: dataUrl, color: (node.surface && node.surface.color) || '#ffffff' };
-        return true;
-      });
-      if (!ok) throw new Error('应用失败（材质槽编辑被拒）');
-      setStatus('AI 贴图已应用到「' + (node.name || '对象') + '」· ' + Math.round((Date.now() - t0) / 1000) + 's');
-    } catch (e) {
-      setStatus('AI 材质失败：' + ((e && e.message) || e), true);
-    } finally {
-      aiTexBusyUi(false);
-      paintParams(); /* 重铺：出现「移除」按钮 + 恢复生成按钮 */
-    }
-  }
-
-  function aiTexClear() {
-    if (!st.doc || !st.node) return;
-    var node = st.node;
-    var ok = slotEdit('移除 AI 贴图', function () {
-      if (!node.surface) return false;
-      node.surface = null;
-      return true;
-    });
-    paintParams();
-    setStatus(ok ? '已移除 AI 贴图，回到材质槽底图' : '当前对象没有 AI 贴图');
   }
 
   /* 绘画页签的「材质槽」下拉：自动 + 每个槽（槽名 / 当前对象用到的面数 / 有没有贴图）。
@@ -10715,15 +10837,6 @@
       setComponentParam(el.dataset.mdCp, el.value, ctlHostOf(el));
       return;
     }
-    /* AI 材质：提示词 / 来源 / 参考开关都先记在会话状态，点「生成」才消费 */
-    if (el.dataset.mdAitex != null) {
-      var s = aiTexState();
-      var k = el.dataset.mdAitex;
-      if (k === 'ref') s.ref = !!el.checked;
-      else if (k === 'prompt') s.prompt = String(el.value || '');
-      else if (k === 'src') s.src = (el.value === 'engine') ? 'engine' : 'tripo';
-      return;
-    }
     /* 组件自画面板上的滑杆（流明头模的形态键强度）：拖动时只重画剪影，不重铺面板 */
     if (el.dataset.mdCev) {
       componentEvent('input', el, ctlHostOf(el));
@@ -11057,13 +11170,6 @@
     }
     if (el.dataset && el.dataset.mdTripoTex === 'res') {
       tripoTexState().res = (el.value === '4k') ? '4k' : '2k';
-      return;
-    }
-    /* AI 材质的「来源」是 select：change 才处理（onInput 只认 INPUT 标签）。
-     * 提示词 / 参考开关是 input / checkbox，已由 onInput 接住。 */
-    if (el.dataset && el.dataset.mdAitex != null && el.tagName === 'SELECT') {
-      var st0 = aiTexState();
-      st0.src = (el.value === 'engine') ? 'engine' : 'tripo';
       return;
     }
     /* 组件自己的下拉（流明头模的形态键 / 表情切换）：change 才处理，
@@ -12452,8 +12558,6 @@
       case 'slot-assign': slotAssignFaces(Number(t.dataset.mdSlot) || 0); break;
       case 'uvmap-save': uvMapSave(); break;
       case 'uv-ai-unwrap': uvAiUnwrap(); break;
-      case 'ai-tex-gen': doGenMaterial(); break;
-      case 'ai-tex-clear': aiTexClear(); break;
       case 'tripo-uv-pick': pickTripoUvFile(); break;
       case 'tripo-tex-go': doTripoTex(); break;
       case 'tripo-tex-ref-pick': pickTripoTexFile('ref'); break;
@@ -17092,9 +17196,8 @@
     /* 把一张贴图挂到某一槽（探针 / 外部脚本用：模拟「贴图只在材质上、
      * 不在 slotMaps 里」的老资产）。真源仍是 slotMaps，这里只改材质。 */
     applySlotTexture: applySlotTexture,
-    /* 节点级 AI 贴图（node.surface）的写入口：探针 / 外部脚本用。
-     * 内部走 slotEdit —— 与 doGenMaterial 完全同一条落库路径（一条历史 + 重建），
-     * map 传 null = 移除覆盖。UI 在属性面板「AI 材质」分区。 */
+    /* 节点级贴图覆盖（node.surface）的写入口：只给探针 / 外部脚本用，没有界面入口。
+     * 内部走 slotEdit —— 一条历史 + 重建，map 传 null = 移除覆盖。 */
     setNodeSurface: function (nodeId, map, color) {
       var node = st.doc
         ? (nodeId ? SeedModel.Scene.nodeById(st.doc, nodeId) : SeedModel.Scene.nodeOf(st.doc))
@@ -17526,7 +17629,9 @@
         /* 探针用：开关「纹理生成中」的世界空间条带（只挂 / 摘材质 shader，不改 busy 状态） */
         texBusyFx: tripoBusyFx,
         /* 探针用：当前对象 UV 覆盖遮罩的画布（Tripo 拉回贴图后自动挂到纹理层） */
-        uvMask: uvMaskCanvas
+        uvMask: uvMaskCanvas,
+        /* 探针用：Tripo UV 回写映射（Tripo 导出会摆正朝向，只做包围盒归一化对不上） */
+        uvAiMapUvs: uvAiMapUvs
       };
     }
   };

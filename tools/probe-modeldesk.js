@@ -192,6 +192,75 @@ let opened, st0, stateShape, tone, verts, inv, grid, quad, cube, VIEWS, moved, k
   check(maskSeam.seam === 255 && maskSeam.tri1 === 255 && maskSeam.tri2 === 255 && maskSeam.outside === 0,
     'UV 遮罩共享边不留缝（贴图不会透出白色线框）', JSON.stringify(maskSeam));
 
+  /* Tripo 导出前会把模型「居中 + 缩放到 0–1 高度」，还会顺手摆正朝向（实测绕 Y 转 90°）。
+   * 回写只做包围盒归一化时，转过的模型一个三角也对不上，表现就是「生成完了 UV 还是旧的」。
+   * 这里造一个 3×2 的网格，把 Tripo 侧整体转 90° + 平移缩放，要求仍然全部对回原网格。 */
+  const uvMapRot = await page.evaluate(() => {
+    const d = window.modelDesk.__debug();
+    const T = window.THREE;
+    if (typeof d.uvAiMapUvs !== 'function' || !T) return { err: '没有 uvAiMapUvs' };
+    const nx = 3, nz = 2, W = 3.1, H = 2.2;
+    const verts = [];
+    for (let iz = 0; iz <= nz; iz++) for (let ix = 0; ix <= nx; ix++) verts.push([ix / nx * W, 0.1 * ix * iz, iz / nz * H]);
+    const vid = (ix, iz) => iz * (nx + 1) + ix;
+    const faceOffsets = [0], faceIndices = [], meshUv = [];
+    for (let iz = 0; iz < nz; iz++) {
+      for (let ix = 0; ix < nx; ix++) {
+        const a = vid(ix, iz), b = vid(ix + 1, iz), c = vid(ix + 1, iz + 1), e = vid(ix, iz + 1);
+        for (const q of [[a, b, c], [a, c, e]]) {
+          for (const v of q) {
+            faceIndices.push(v);
+            meshUv.push(verts[v][0] / W, verts[v][2] / H);
+          }
+          faceOffsets.push(faceIndices.length);
+        }
+      }
+    }
+    const mesh = {
+      positions: new Float32Array(verts.flat()),
+      faceOffsets: faceOffsets,
+      faceIndices: faceIndices,
+      uvs: new Float32Array(meshUv),
+      faceSlots: new Array(faceOffsets.length - 1).fill(0)
+    };
+    const k = 1.7, tx = 0.4, tz = -0.3;
+    const pos = [], uv = [], idx = [];
+    let t = 0;
+    for (let f = 0; f + 1 < faceOffsets.length; f++) {
+      for (let c = faceOffsets[f] + 1; c + 1 < faceOffsets[f + 1]; c++, t++) {
+        [faceIndices[faceOffsets[f]], faceIndices[c], faceIndices[c + 1]].forEach((vi, j) => {
+          const p = verts[vi];
+          pos.push(k * p[2] + tx, k * p[1], -k * p[0] + tz);   /* 绕 Y 转 90° + 等比缩放 + 平移 */
+          uv.push(p[0] * 3 + 10, p[2] * 5 + 20);           /* 新 UV 取什么值都行，只要和原 UV 不同 */
+          idx.push(t * 3 + j);
+        });
+      }
+    }
+    const geo = new T.BufferGeometry();
+    geo.setAttribute('position', new T.Float32BufferAttribute(pos, 3));
+    geo.setAttribute('uv', new T.Float32BufferAttribute(uv, 2));
+    geo.setIndex(idx);
+    /* 对照组：同一几何不做旋转，确认测试数据本身能被对位（排查用） */
+    const pos0 = [];
+    for (let i = 0; i < pos.length; i += 3) {
+      pos0.push((tz - pos[i + 2]) / k, pos[i + 1] / k, (pos[i] - tx) / k);
+    }
+    const geo0 = new T.BufferGeometry();
+    geo0.setAttribute('position', new T.Float32BufferAttribute(pos0, 3));
+    geo0.setAttribute('uv', new T.Float32BufferAttribute(uv, 2));
+    geo0.setIndex(idx);
+    const r0 = d.uvAiMapUvs({ geo: geo0, matrix: new T.Matrix4() },
+      { positions: mesh.positions, faceOffsets: mesh.faceOffsets, faceIndices: mesh.faceIndices, uvs: new Float32Array(meshUv) });
+    const r = d.uvAiMapUvs({ geo: geo, matrix: new T.Matrix4() }, mesh);
+    let changed = 0;
+    if (r.ok) for (let i = 0; i < mesh.uvs.length; i++) if (Math.abs(r.uvs[i] - mesh.uvs[i]) > 1e-4) changed++;
+    return { ok: r.ok, tris: r.tris, rot: r.diag && r.diag.rot, matched: r.diag && r.diag.matched,
+      total: r.diag && r.diag.meshTris, changed: changed, why: r.why,
+      plain: { ok: r0.ok, tris: r0.tris, matched: r0.diag && r0.diag.matched, why: r0.why } };
+  });
+  check(uvMapRot.ok === true && uvMapRot.tris === uvMapRot.total && uvMapRot.changed > 0,
+    'Tripo 导出转过 90° 时 UV 仍能全部对回原网格（朝向搜索）', JSON.stringify(uvMapRot));
+
   const maskKeep = await page.evaluate(() => {
     const n = window.MDTexMix.normLayer({ id: 'x', mask: { id: 'm', flipY: true } });
     return !!(n && n.mask && n.mask.id === 'm' && n.mask.flipY === true);
@@ -9703,7 +9772,9 @@ Connections:  {
           const vi = fi[cs[j]];
           const q = 1 + 0.35 * (j + 1);
           pos.push(P[vi * 3] * q, P[vi * 3 + 1] * q, P[vi * 3 + 2] * q);
-          uv.push(0.5, 0.5);
+          /* 给梯度 UV 而不是常量：曲面转移是重心插值，常量 UV 会让结果全是同一个点，
+           * 断言「UV 变了 / 落在 0-1 内」就失去意义。 */
+          uv.push(0.30 + 0.05 * j, 0.40 + 0.05 * j);
         }
       }
     }
@@ -9747,23 +9818,38 @@ Connections:  {
     out.status = (document.getElementById('mdStatus') || {}).textContent || '';
     out.nodesBefore = nodesBefore;
     out.nodesAfter = API.getDocument().nodes.filter(n => n.type === 'mesh').length;
+    /* 转移出来的 UV 必须有限且落在 0..1：越界说明重心插值 / 最近三角挑错了 */
+    let inRange = true, nonZero = false;
+    if (m2 && m2.uvs) {
+      for (let i = 0; i < m2.uvs.length; i++) {
+        const v = m2.uvs[i];
+        if (!isFinite(v) || v < -0.001 || v > 1.001) { inRange = false; break; }
+        if (Math.abs(v) > 1e-6) nonZero = true;
+      }
+    }
+    out.uvInRange = inRange;
+    out.uvNonZero = nonZero;
+    out.util = document.getElementById('mdUvMapPct').textContent.trim();
     window.wfTripoWebUv = savedFn;
     window.openagiDesktop = savedDesk;
     return out;
   });
-  /* 比的是「原对象」的 UV：回退会导入新对象并切过去，拿激活网格比会误判成「UV 变了」 */
-  check(uvAiRemesh.uvSame && uvAiRemesh.vertsKept && uvAiRemesh.newNodeAppeared,
-    'Tripo 重新网格化时不硬写：原对象的 UV 与顶点数纹丝不动，改为新增一个对象（半对半错比不动更糟）',
+  /* 逐三角对位在这种输入上不可能成立（面数与形状都被改过），要求走曲面转移写回：
+   * 只改 UV、不动顶点、不新增对象，且结果必须落在 0-1 内。 */
+  check(!uvAiRemesh.uvSame && uvAiRemesh.vertsKept && !uvAiRemesh.newNodeAppeared &&
+    !uvAiRemesh.activeSwitched && uvAiRemesh.uvInRange && uvAiRemesh.uvNonZero &&
+    /曲面转移/.test(String(uvAiRemesh.msg || '')),
+    'Tripo 重新网格化时改按最近曲面转移写回：UV 变了、顶点与对象数不变、结果落在 0-1 内',
     JSON.stringify({
-      uvSame: uvAiRemesh.uvSame, verts: uvAiRemesh.vertsKept,
-      newNode: uvAiRemesh.newNodeAppeared, activeSwitched: uvAiRemesh.activeSwitched
+      changed: !uvAiRemesh.uvSame, verts: uvAiRemesh.vertsKept,
+      newNode: uvAiRemesh.newNodeAppeared, inRange: uvAiRemesh.uvInRange,
+      nonZero: uvAiRemesh.uvNonZero, util: uvAiRemesh.util
     }));
-  /* 诊断必须念出来：没有面数就没法判断是「拓扑变了」还是「我们算错了」 */
+  /* 四边面账必须报出来：6817 面 / 12424 三角这种「差得巨大」是三角化口径差，不是数错 */
   const rmTxt = String(uvAiRemesh.msg || '') + ' | ' + String(uvAiRemesh.status || '');
-  check(/Tripo 返回\s*\d+\s*面/.test(rmTxt) && /原网格\s*\d+\s*面/.test(rmTxt) &&
-    /新对象|失败/.test(rmTxt),
-    '失败时把「Tripo 返回几面 / 原网格几面」写进提示与状态行，并说明改走新对象',
-    JSON.stringify({ msg: uvAiRemesh.msg, status: String(uvAiRemesh.status).slice(0, 120) }));
+  check(/四边面/.test(rmTxt) && /三角化/.test(rmTxt) && /Tripo 返回/.test(rmTxt),
+    '提示行报出四边面账：原 N 面 = Q 四边面 + T 三角 → 三角化 M，Tripo 返回 K 个三角',
+    JSON.stringify({ msg: String(uvAiRemesh.msg || '').slice(0, 160) }));
   /* 11.23e 按钮的「没保存」检查：Tripo 生成完不点保存，导出的是旧 UV。
    * 桩返回一份**UV 与当前网格逐角相同**的 GLB —— 正确行为是当场拦下并说明原因，
    * 而不是把旧 UV 当新结果导成新对象（那正是用户遇到的现象）。 */
@@ -9806,6 +9892,7 @@ Connections:  {
     });
 
     const savedFn = window.wfTripoWebUv;
+    const savedRetry = window.wfTripoWebUvRetry;
     const savedDesk = window.openagiDesktop;
     window.openagiDesktop = Object.assign({}, savedDesk || {}, {
       assetPut: async o => ({ ok: true, asset: { id: 'uv-asset-3', name: o.name } }),
@@ -9813,11 +9900,19 @@ Connections:  {
       assetList: async () => ({ ok: true, assets: [] }),
       assetThumb: async () => ({ ok: false })
     });
-    window.wfTripoWebUv = async () => ({ url: url, file: 'x.glb', size: glb.byteLength });
+    window.wfTripoWebUv = async () => {
+      out.calls = (out.calls || 0) + 1;
+      return { url: url, file: 'x.glb', size: glb.byteLength };
+    };
+    /* 第 2、3 次走「免费重试」：同一任务里重来，不重新上传 */
+    window.wfTripoWebUvRetry = async () => {
+      out.retries = (out.retries || 0) + 1;
+      return { url: url, file: 'x.glb', size: glb.byteLength };
+    };
 
     const btn = document.getElementById('mdUvAiBtn');
     btn.click();
-    for (let i = 0; i < 50; i++) {
+    for (let i = 0; i < 80; i++) {
       await sleep(180);
       if (!document.getElementById('mdUvAiBtn').disabled &&
         (document.getElementById('mdUvAiMsg').textContent || '').trim()) break;
@@ -9830,15 +9925,18 @@ Connections:  {
     out.nodesAfter = API.getDocument().nodes.filter(n => n.type === 'mesh').length;
     out.undoDelta = API.getState().undo - undoBefore;
     window.wfTripoWebUv = savedFn;
+    window.wfTripoWebUvRetry = savedRetry;
     window.openagiDesktop = savedDesk;
     return out;
   });
   const sameTxt = String(uvAiSame.msg || '') + ' | ' + String(uvAiSame.status || '');
-  check(/保存/.test(sameTxt) && /旧 UV/.test(sameTxt) &&
+  check(/保存/.test(sameTxt) && /旧 UV/.test(sameTxt) && uvAiSame.calls === 1 &&
+    uvAiSame.retries === 2 &&
     uvAiSame.nodesAfter === uvAiSame.nodesBefore && uvAiSame.undoDelta === 0,
-    'UV 与原来一致时当场拦下：提示「网页端没点保存、导出的是旧 UV」，不改对象也不导新对象',
+    'UV 与原来一致时用满 3 次机会（1 次生成 + 2 次免费重试），仍拿回旧 UV 就停下：不改对象、不导新对象',
     JSON.stringify({
       msg: uvAiSame.msg, status: String(uvAiSame.status).slice(0, 110),
+      calls: uvAiSame.calls, retries: uvAiSame.retries,
       nodes: uvAiSame.nodesBefore + '->' + uvAiSame.nodesAfter, undo: uvAiSame.undoDelta
     }));
   check(errors.length === 0, '打开与操作期间无 pageerror', errors.slice(0, 3).join(' | '));
