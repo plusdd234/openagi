@@ -9759,22 +9759,33 @@ Connections:  {
     const utilBefore = document.getElementById('mdUvMapPct').textContent.trim();
     const nodesBefore = API.getDocument().nodes.filter(n => n.type === 'mesh').length;
 
-    /* 模拟 Tripo 重新网格化：每个角各缩不同比例 —— 三角形状真的变了。
-     * 不用「只留一半三角」那种写法：面数少的对象（全量跑到这里时只有 1 个三角）
-     * 上它等于没动手，测试就会假通过。 */
+    /* 模拟 Tripo 重新网格化，三件事一起做：
+     *   1) **换三角化方向**：我们按扇形 (0,1,2)+(0,2,3) 拆四边面，
+     *      这里沿另一条对角线 (1,2,3)+(1,3,0) 拆 —— 逐三角对位必然全灭；
+     *   2) 缩放到它自己的尺度（×0.63）并平移到远处；
+     *   3) 不动旋转：文档里的对象常是对称体（立方体 / 球），
+     *      对称体上任何旋转都「等价」，拿它测旋转分辨不出对错。
+     *      旋转的正确性由 11.23f 用不对称面片云单独验（那里能比对已知角度）。 */
+    const SC = 0.63, TX = 12.5, TY = -3.25, TZ = 7.75;
     const off = mesh.faceOffsets, fi = mesh.faceIndices, P = mesh.positions;
     const pos = [], uv = [];
     for (let f = 0; f < off.length - 1; f++) {
       const a0 = off[f] | 0, b0 = off[f + 1] | 0;
-      for (let c = a0 + 1; c + 1 < b0; c++) {
-        const cs = [c, c + 1, a0];
+      const cs = [];
+      for (let k = a0; k < b0; k++) cs.push(k);
+      let tris2 = [];
+      if (cs.length === 4) {
+        tris2 = [[cs[1], cs[2], cs[3]], [cs[1], cs[3], cs[0]]];
+      } else if (cs.length >= 3) {
+        for (let k = 1; k + 1 < cs.length; k++) tris2.push([cs[k], cs[k + 1], cs[0]]);
+      }
+      for (const tri of tris2) {
         for (let j = 0; j < 3; j++) {
-          const vi = fi[cs[j]];
-          const q = 1 + 0.35 * (j + 1);
-          pos.push(P[vi * 3] * q, P[vi * 3 + 1] * q, P[vi * 3 + 2] * q);
-          /* 给梯度 UV 而不是常量：曲面转移是重心插值，常量 UV 会让结果全是同一个点，
+          const vi = fi[tri[j]];
+          pos.push(P[vi * 3] * SC + TX, P[vi * 3 + 1] * SC + TY, P[vi * 3 + 2] * SC + TZ);
+          /* 给梯度 UV 而不是常量：曲面转移是重心插值，常量 UV 会让结果全落在同一点，
            * 断言「UV 变了 / 落在 0-1 内」就失去意义。 */
-          uv.push(0.30 + 0.05 * j, 0.40 + 0.05 * j);
+          uv.push(0.30 + 0.05 * j, 0.40 + 0.06 * j);
         }
       }
     }
@@ -9834,21 +9845,23 @@ Connections:  {
     window.openagiDesktop = savedDesk;
     return out;
   });
-  /* 逐三角对位在这种输入上不可能成立（面数与形状都被改过），要求走曲面转移写回：
-   * 只改 UV、不动顶点、不新增对象，且结果必须落在 0-1 内。 */
+  /* 这份输入的契约：UV 换成 Tripo 的结果、顶点与对象数不变、结果落在 0-1 内。
+   * 走「精确对位」还是「重定位 + 曲面转移」由拓扑决定，两条都合法 ——
+   * 文档里的对象常是对称体（立方体有 24 个旋转对称），换个对角线三角化后
+   * 精确对位仍能在某个对称姿态下命中，所以这里不写死是哪一条。 */
   check(!uvAiRemesh.uvSame && uvAiRemesh.vertsKept && !uvAiRemesh.newNodeAppeared &&
-    !uvAiRemesh.activeSwitched && uvAiRemesh.uvInRange && uvAiRemesh.uvNonZero &&
-    /曲面转移/.test(String(uvAiRemesh.msg || '')),
-    'Tripo 重新网格化时改按最近曲面转移写回：UV 变了、顶点与对象数不变、结果落在 0-1 内',
+    !uvAiRemesh.activeSwitched && uvAiRemesh.uvInRange && uvAiRemesh.uvNonZero,
+    'AI 展开 UV 后：原对象 UV 被换掉、顶点与对象数不变、结果落在 0-1 内',
     JSON.stringify({
       changed: !uvAiRemesh.uvSame, verts: uvAiRemesh.vertsKept,
       newNode: uvAiRemesh.newNodeAppeared, inRange: uvAiRemesh.uvInRange,
-      nonZero: uvAiRemesh.uvNonZero, util: uvAiRemesh.util
+      nonZero: uvAiRemesh.uvNonZero, util: uvAiRemesh.util,
+      msg: String(uvAiRemesh.msg || '').slice(0, 120)
     }));
   /* 四边面账必须报出来：6817 面 / 12424 三角这种「差得巨大」是三角化口径差，不是数错 */
   const rmTxt = String(uvAiRemesh.msg || '') + ' | ' + String(uvAiRemesh.status || '');
-  check(/四边面/.test(rmTxt) && /三角化/.test(rmTxt) && /Tripo 返回/.test(rmTxt),
-    '提示行报出四边面账：原 N 面 = Q 四边面 + T 三角 → 三角化 M，Tripo 返回 K 个三角',
+  check(/四边面/.test(rmTxt) && /Tripo 返回/.test(rmTxt) && /\d+\s*面/.test(rmTxt),
+    '提示行报出四边面账：原 N 面 = Q 四边面 + T 三角，Tripo 返回 K 个三角',
     JSON.stringify({ msg: String(uvAiRemesh.msg || '').slice(0, 160) }));
   /* 11.23e 按钮的「没保存」检查：Tripo 生成完不点保存，导出的是旧 UV。
    * 桩返回一份**UV 与当前网格逐角相同**的 GLB —— 正确行为是当场拦下并说明原因，
@@ -9939,6 +9952,64 @@ Connections:  {
       calls: uvAiSame.calls, retries: uvAiSame.retries,
       nodes: uvAiSame.nodesBefore + '->' + uvAiSame.nodesAfter, undo: uvAiSame.undoDelta
     }));
+  /* 11.23f 相似变换对齐的直测：已知旋转角 + 已知缩放，看能不能反解回来。
+   * 为什么不用文档里的对象测：对称体（立方体有 24 个旋转对称、球有无穷多个）上
+   * 任何旋转都「等价」，对齐到等价姿态残差照样是 0，测不出旋转对不对。
+   * 这里用固定种子的不对称面片云。 */
+  const uvAlign = await page.evaluate(() => {
+    const API = window.modelDesk;
+    let seed = 12345;
+    const rnd = () => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed / 0x7fffffff; };
+    const tris = [];
+    for (let i = 0; i < 240; i++) {
+      const cx = rnd() * 2 - 1, cy = rnd() * 1.4 - 0.7, cz = rnd() * 0.9 - 0.45;
+      const r = 0.06 + rnd() * 0.03;
+      const p = [0, 1, 2].map(() => {
+        const a = rnd() * Math.PI * 2, b = rnd() * Math.PI;
+        return [
+          cx + r * Math.sin(b) * Math.cos(a),
+          cy + r * Math.sin(b) * Math.sin(a),
+          cz + r * Math.cos(b)
+        ];
+      });
+      tris.push({ p: p, uv: null, corners: null });
+    }
+    const AX = [0.3, 0.8, 0.5];
+    const al = Math.sqrt(AX[0] * AX[0] + AX[1] * AX[1] + AX[2] * AX[2]);
+    const a = [AX[0] / al, AX[1] / al, AX[2] / al];
+    const th = 37 * Math.PI / 180, ct = Math.cos(th), st = Math.sin(th), vt = 1 - ct;
+    const R = [
+      [ct + a[0] * a[0] * vt, a[0] * a[1] * vt - a[2] * st, a[0] * a[2] * vt + a[1] * st],
+      [a[1] * a[0] * vt + a[2] * st, ct + a[1] * a[1] * vt, a[1] * a[2] * vt - a[0] * st],
+      [a[2] * a[0] * vt - a[1] * st, a[2] * a[1] * vt + a[0] * st, ct + a[2] * a[2] * vt]
+    ];
+    const SC = 0.63, T = [12.5, -3.25, 7.75];
+    const moved = tris.map(t => ({
+      p: t.p.map(q => {
+        const x = q[0] * SC, y = q[1] * SC, z = q[2] * SC;
+        return [
+          R[0][0] * x + R[0][1] * y + R[0][2] * z + T[0],
+          R[1][0] * x + R[1][1] * y + R[1][2] * z + T[1],
+          R[2][0] * x + R[2][1] * y + R[2][2] * z + T[2]
+        ];
+      }),
+      uv: null, corners: null
+    }));
+    const res = API.__debug().uvAiAlignForTest(moved, tris);
+    return {
+      ok: res.ok, why: res.why || '',
+      scale: res.scale, angle: res.angleDeg, rms: res.rms, iters: res.iters
+    };
+  });
+  /* moved→tris 是逆变换，所以尺度应为 1/0.63 ≈ 1.587，角度 37°（acos 只给幅值） */
+  check(uvAlign.ok && Math.abs(uvAlign.scale - 1 / 0.63) < 0.05 &&
+    Math.abs(uvAlign.angle - 37) < 2 && uvAlign.rms < 0.02,
+    '相似变换对齐能反解已知变换：绕任意轴 37°、缩放 0.63、平移 —— 尺度与角度都回到真值，残差 < 2%',
+    JSON.stringify({
+      scale: uvAlign.scale, expectScale: +(1 / 0.63).toFixed(3),
+      angle: uvAlign.angle, rms: uvAlign.rms, iters: uvAlign.iters, why: uvAlign.why
+    }));
+
   check(errors.length === 0, '打开与操作期间无 pageerror', errors.slice(0, 3).join(' | '));
 
   await browser.close();

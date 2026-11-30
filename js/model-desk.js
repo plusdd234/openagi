@@ -2469,29 +2469,388 @@
     return { d2: px * px + py * py + pz * pz, l: [1 - vv - ww, vv, ww] };
   }
 
+  /* ============ 相似变换对齐：面积质心 + 主轴(PCA) + ICP 精修 ============
+   * 目标：Tripo 重新网格化后顶点集合与朝向都变了（实测会摆正、还会缩放到它自己的尺度），
+   * 要把它「重定位」回原模型，就得解一个相似变换 (s, R, t)。
+   *
+   * 用户提的「质心 + 质心指向最近几个点的向量」方向是对的，但两处会翻车：
+   *   1) 「质心」若按**顶点平均**算，会随细分密度跑 —— 三角越密的地方把质心拽得越偏。
+   *      原网格（四边面 6322 点）和 Tripo 网格（7139 三角）密度完全不同，
+   *      两者算出来的「质心」根本不是同一个点。必须用**面积加权**质心（均匀面密度的重心），
+   *      它对三角化方式免疫。
+   *   2) 「离质心最近的顶点」在重新网格化后**不是同一个点**：顶点密度一变就换人，
+   *      还常出现近似并列。拿它定尺度与基准方向不稳。
+   *
+   * 所以换成等价但稳定的量：
+   *   · 质心 → 面积加权质心（同一个概念，但与细分无关）；
+   *   · 「两个向量」→ 二阶矩矩阵的三条主轴。两条向量只能定 2 个自由度
+   *     （第三个得靠叉积补），主轴直接给出正交基，且所有面积都参与，比两个采样点稳；
+   *   · 尺度 → sqrt(迹(C目标)/迹(C源))，即回转半径之比，同样与细分无关。
+   * 主轴有符号与轴序歧义（4 种符号 × 6 种排列，取行列式 +1 的 24 个），逐个枚举取残差最小；
+   * 再用 Horn 四元数 ICP 精修 —— 主轴在近对称形状上会退化，ICP 能把误差压回去。 */
+
+  /* 单个三角面上平均 xx^T 的解析式（面积被除掉）：(1/12)[S S^T + Σ p p^T]，S = p0+p1+p2。
+   * 用解析式而不是采样顶点，才能做到「与三角化方式无关」。 */
+  function uvAiMassProps(tris) {
+    var A = 0, cx = 0, cy = 0, cz = 0, i, t, a, b, c;
+    var ux, uy, uz, vx, vy, vz, nx, ny, nz, ar;
+    for (i = 0; i < tris.length; i++) {
+      t = tris[i]; a = t.p[0]; b = t.p[1]; c = t.p[2];
+      ux = b[0] - a[0]; uy = b[1] - a[1]; uz = b[2] - a[2];
+      vx = c[0] - a[0]; vy = c[1] - a[1]; vz = c[2] - a[2];
+      nx = uy * vz - uz * vy; ny = uz * vx - ux * vz; nz = ux * vy - uy * vx;
+      ar = 0.5 * Math.sqrt(nx * nx + ny * ny + nz * nz);
+      if (!(ar > 0)) continue;
+      A += ar;
+      cx += ar * (a[0] + b[0] + c[0]) / 3;
+      cy += ar * (a[1] + b[1] + c[1]) / 3;
+      cz += ar * (a[2] + b[2] + c[2]) / 3;
+    }
+    if (!(A > 1e-18)) return null;
+    cx /= A; cy /= A; cz /= A;
+    var C = [0, 0, 0, 0, 0, 0, 0, 0, 0];
+    for (i = 0; i < tris.length; i++) {
+      t = tris[i]; a = t.p[0]; b = t.p[1]; c = t.p[2];
+      ux = b[0] - a[0]; uy = b[1] - a[1]; uz = b[2] - a[2];
+      vx = c[0] - a[0]; vy = c[1] - a[1]; vz = c[2] - a[2];
+      nx = uy * vz - uz * vy; ny = uz * vx - ux * vz; nz = ux * vy - uy * vx;
+      ar = 0.5 * Math.sqrt(nx * nx + ny * ny + nz * nz);
+      if (!(ar > 0)) continue;
+      var sx = a[0] + b[0] + c[0], sy = a[1] + b[1] + c[1], sz = a[2] + b[2] + c[2];
+      var e00 = (sx * sx + a[0] * a[0] + b[0] * b[0] + c[0] * c[0]) / 12 - cx * cx;
+      var e11 = (sy * sy + a[1] * a[1] + b[1] * b[1] + c[1] * c[1]) / 12 - cy * cy;
+      var e22 = (sz * sz + a[2] * a[2] + b[2] * b[2] + c[2] * c[2]) / 12 - cz * cz;
+      var e01 = (sx * sy + a[0] * a[1] + b[0] * b[1] + c[0] * c[1]) / 12 - cx * cy;
+      var e02 = (sx * sz + a[0] * a[2] + b[0] * b[2] + c[0] * c[2]) / 12 - cx * cz;
+      var e12 = (sy * sz + a[1] * a[2] + b[1] * b[2] + c[1] * c[2]) / 12 - cy * cz;
+      C[0] += ar * e00; C[1] += ar * e01; C[2] += ar * e02;
+      C[3] += ar * e01; C[4] += ar * e11; C[5] += ar * e12;
+      C[6] += ar * e02; C[7] += ar * e12; C[8] += ar * e22;
+    }
+    for (i = 0; i < 9; i++) C[i] /= A;
+    return { A: A, c: [cx, cy, cz], C: C, r2: C[0] + C[4] + C[8] };
+  }
+
+  /* 对称矩阵的 Jacobi 特征分解（n ≤ 4，够 3×3 协方差与 4×4 Horn 四元数用）。
+   * 返回 { values, vectors }，vectors[k][j] = 第 j 个特征向量的第 k 个分量。 */
+  function uvAiJacobi(A, n) {
+    var a = A.slice(), V = [], i, j, k, p, q;
+    for (i = 0; i < n; i++) { V.push([]); for (j = 0; j < n; j++) V[i].push(i === j ? 1 : 0); }
+    for (var sweep = 0; sweep < 60; sweep++) {
+      var off = 0;
+      for (i = 0; i < n; i++) for (j = i + 1; j < n; j++) off += a[i * n + j] * a[i * n + j];
+      if (off < 1e-22) break;
+      for (p = 0; p < n - 1; p++) {
+        for (q = p + 1; q < n; q++) {
+          var apq = a[p * n + q];
+          if (Math.abs(apq) < 1e-20) continue;
+          var theta = (a[q * n + q] - a[p * n + p]) / (2 * apq);
+          var tt = Math.abs(theta) > 1e15 ? 0.5 / theta
+            : (theta >= 0 ? 1 : -1) / (Math.abs(theta) + Math.sqrt(theta * theta + 1));
+          var cs = 1 / Math.sqrt(tt * tt + 1), sn = tt * cs;
+          for (k = 0; k < n; k++) {
+            var akp = a[k * n + p], akq = a[k * n + q];
+            a[k * n + p] = cs * akp - sn * akq;
+            a[k * n + q] = sn * akp + cs * akq;
+          }
+          for (k = 0; k < n; k++) {
+            var apk = a[p * n + k], aqk = a[q * n + k];
+            a[p * n + k] = cs * apk - sn * aqk;
+            a[q * n + k] = sn * apk + cs * aqk;
+          }
+          for (k = 0; k < n; k++) {
+            var vkp = V[k][p], vkq = V[k][q];
+            V[k][p] = cs * vkp - sn * vkq;
+            V[k][q] = sn * vkp + cs * vkq;
+          }
+        }
+      }
+    }
+    var vals = [];
+    for (i = 0; i < n; i++) vals.push(a[i * n + i]);
+    return { values: vals, vectors: V };
+  }
+
+  function uvAiMatMul3(A, B) {
+    var out = [0, 0, 0, 0, 0, 0, 0, 0, 0];
+    for (var i = 0; i < 3; i++) {
+      for (var j = 0; j < 3; j++) {
+        var s = 0;
+        for (var k = 0; k < 3; k++) s += A[i * 3 + k] * B[k * 3 + j];
+        out[i * 3 + j] = s;
+      }
+    }
+    return out;
+  }
+  function uvAiMatT3(A) {
+    return [A[0], A[3], A[6], A[1], A[4], A[7], A[2], A[5], A[8]];
+  }
+  function uvAiDet3(A) {
+    return A[0] * (A[4] * A[8] - A[5] * A[7]) -
+      A[1] * (A[3] * A[8] - A[5] * A[6]) +
+      A[2] * (A[3] * A[7] - A[4] * A[6]);
+  }
+
+  /* 主轴基：按特征值降序排列的三条单位特征向量，拼成列矩阵；行列式强制 +1
+   * （镜像会把左右翻过去，那不是同一个模型）。 */
+  function uvAiFrameOf(props) {
+    var eg = uvAiJacobi(props.C, 3);
+    var idx = [0, 1, 2].slice().sort(function (a, b) { return eg.values[b] - eg.values[a]; });
+    var E = [0, 0, 0, 0, 0, 0, 0, 0, 0];
+    for (var j = 0; j < 3; j++) {
+      var col = idx[j];
+      for (var k = 0; k < 3; k++) E[k * 3 + j] = eg.vectors[k][col];
+    }
+    if (uvAiDet3(E) < 0) {
+      for (var k2 = 0; k2 < 3; k2++) E[k2 * 3 + 2] = -E[k2 * 3 + 2];
+    }
+    return { E: E, values: idx.map(function (i2) { return eg.values[i2]; }) };
+  }
+
+  /* 由主轴建候选旋转：R = F · P · Eᵀ。P 是带符号置换（admissible，行列式 +1）。
+   * 主轴只给「三条线」，谁是第一根、正负朝哪都未知 —— 所以有 24 种可能。 */
+  var UV_AI_FRAME_PERMS = (function () {
+    var perms = UV_AI_PERMS, out = [];
+    for (var pi = 0; pi < perms.length; pi++) {
+      for (var s = 0; s < 8; s++) {
+        var sg = [s & 1 ? -1 : 1, s & 2 ? -1 : 1, s & 4 ? -1 : 1];
+        var m = [0, 0, 0, 0, 0, 0, 0, 0, 0];
+        for (var i = 0; i < 3; i++) m[i * 3 + perms[pi][i]] = sg[i];
+        if (uvAiDet3(m) <= 0) continue;
+        out.push(m);
+      }
+    }
+    return out;
+  })();
+
+  function uvAiApplyXf(xf, p) {
+    var x = p[0] - xf.cs[0], y = p[1] - xf.cs[1], z = p[2] - xf.cs[2];
+    var R = xf.R, s = xf.s;
+    return [
+      xf.cd[0] + s * (R[0] * x + R[1] * y + R[2] * z),
+      xf.cd[1] + s * (R[3] * x + R[4] * y + R[5] * z),
+      xf.cd[2] + s * (R[6] * x + R[7] * y + R[8] * z)
+    ];
+  }
+
+  function uvAiXfTris(tris, xf) {
+    var out = new Array(tris.length);
+    for (var i = 0; i < tris.length; i++) {
+      var t = tris[i];
+      out[i] = {
+        p: [uvAiApplyXf(xf, t.p[0]), uvAiApplyXf(xf, t.p[1]), uvAiApplyXf(xf, t.p[2])],
+        uv: t.uv,
+        corners: t.corners
+      };
+    }
+    return out;
+  }
+
+  /* 目标网格的空间哈希：格子边长按对角线 1/48，查询时逐环外扩 */
+  function uvAiGridOf(tris, diag) {
+    var cell = Math.max(1e-9, (diag || 1) / 48);
+    var grid = Object.create(null);
+    for (var i = 0; i < tris.length; i++) {
+      var c0 = uvAiCentroid(tris[i]);
+      var k0 = Math.floor(c0[0] / cell) + ',' + Math.floor(c0[1] / cell) + ',' + Math.floor(c0[2] / cell);
+      (grid[k0] || (grid[k0] = [])).push(i);
+    }
+    return { grid: grid, cell: cell, tris: tris };
+  }
+
+  /* 网格上离 p 最近的点（点-三角最近点 + 重心坐标），逐环找，最多 4 环 */
+  function uvAiClosestOnGrid(G, p, maxRing) {
+    var cell = G.cell, grid = G.grid, tris = G.tris;
+    var bx = Math.floor(p[0] / cell), by = Math.floor(p[1] / cell), bz = Math.floor(p[2] / cell);
+    var best = null, bestD2 = Infinity, ring;
+    var limit = maxRing || 4;
+    for (ring = 0; ring <= limit; ring++) {
+      for (var dx = -ring; dx <= ring; dx++) {
+        for (var dy = -ring; dy <= ring; dy++) {
+          for (var dz = -ring; dz <= ring; dz++) {
+            /* 只扫壳层：内层上一轮已经扫过了 */
+            if (ring > 0 && Math.abs(dx) !== ring && Math.abs(dy) !== ring && Math.abs(dz) !== ring) continue;
+            var b = grid[(bx + dx) + ',' + (by + dy) + ',' + (bz + dz)];
+            if (!b) continue;
+            for (var i = 0; i < b.length; i++) {
+              var tr = tris[b[i]];
+              var r = uvAiClosestTri(p, tr.p[0], tr.p[1], tr.p[2]);
+              if (r.d2 < bestD2) {
+                bestD2 = r.d2;
+                var l = r.l;
+                best = {
+                  d2: r.d2,
+                  ti: b[i],
+                  q: [
+                    tr.p[0][0] * l[0] + tr.p[1][0] * l[1] + tr.p[2][0] * l[2],
+                    tr.p[0][1] * l[0] + tr.p[1][1] * l[1] + tr.p[2][1] * l[2],
+                    tr.p[0][2] * l[0] + tr.p[1][2] * l[1] + tr.p[2][2] * l[2]
+                  ]
+                };
+              }
+            }
+          }
+        }
+      }
+      /* 已经找到且下一步不可能更近（环距 > 当前距离）就收手 */
+      if (best && Math.sqrt(bestD2) <= ring * cell) break;
+    }
+    return best;
+  }
+
+  /* Horn 四元数法：给定对应点对解 (s, R, t)，把 src 映射到 dst。
+   * 4×4 对称阵的最大特征向量就是最优旋转的四元数 —— 不需要 SVD。 */
+  function uvAiSolveSimilarity(src, dst) {
+    var n = Math.min(src.length, dst.length);
+    if (!n) return null;
+    var i, sc = [0, 0, 0], dc = [0, 0, 0];
+    for (i = 0; i < n; i++) {
+      sc[0] += src[i][0]; sc[1] += src[i][1]; sc[2] += src[i][2];
+      dc[0] += dst[i][0]; dc[1] += dst[i][1]; dc[2] += dst[i][2];
+    }
+    sc = [sc[0] / n, sc[1] / n, sc[2] / n];
+    dc = [dc[0] / n, dc[1] / n, dc[2] / n];
+    var S = [0, 0, 0, 0, 0, 0, 0, 0, 0];   /* S[a*3+b] = Σ p_a q_b */
+    var sp = 0, sq = 0;
+    for (i = 0; i < n; i++) {
+      var px = src[i][0] - sc[0], py = src[i][1] - sc[1], pz = src[i][2] - sc[2];
+      var qx = dst[i][0] - dc[0], qy = dst[i][1] - dc[1], qz = dst[i][2] - dc[2];
+      S[0] += px * qx; S[1] += px * qy; S[2] += px * qz;
+      S[3] += py * qx; S[4] += py * qy; S[5] += py * qz;
+      S[6] += pz * qx; S[7] += pz * qy; S[8] += pz * qz;
+      sp += px * px + py * py + pz * pz;
+      sq += qx * qx + qy * qy + qz * qz;
+    }
+    if (!(sp > 1e-18)) return null;
+    var s = Math.sqrt(sq / sp);
+    var N = [
+      S[0] + S[4] + S[8], S[5] - S[7], S[6] - S[2], S[1] - S[3],
+      S[5] - S[7], S[0] - S[4] - S[8], S[1] + S[3], S[6] + S[2],
+      S[6] - S[2], S[1] + S[3], -S[0] + S[4] - S[8], S[5] + S[7],
+      S[1] - S[3], S[6] + S[2], S[5] + S[7], -S[0] - S[4] + S[8]
+    ];
+    var eg = uvAiJacobi(N, 4);
+    var bi = 0;
+    for (i = 1; i < 4; i++) if (eg.values[i] > eg.values[bi]) bi = i;
+    var w = eg.vectors[0][bi], x = eg.vectors[1][bi], y = eg.vectors[2][bi], z = eg.vectors[3][bi];
+    var R = [
+      w * w + x * x - y * y - z * z, 2 * (x * y - w * z), 2 * (x * z + w * y),
+      2 * (x * y + w * z), w * w - x * x + y * y - z * z, 2 * (y * z - w * x),
+      2 * (x * z - w * y), 2 * (y * z + w * x), w * w - x * x - y * y + z * z
+    ];
+    return { s: s, R: R, cs: sc, cd: dc };
+  }
+
+  function uvAiRms(target, G) {
+    var sum = 0, n = 0;
+    for (var i = 0; i < target.length; i++) {
+      var hit = uvAiClosestOnGrid(G, target[i], 3);
+      if (!hit) continue;
+      sum += hit.d2; n++;
+    }
+    if (!n) return { rms: Infinity, n: 0 };
+    return { rms: Math.sqrt(sum / n), n: n };
+  }
+
+  /* 把 src 三角网重定位到 dst 三角网上：面积质心 + 主轴候选 + ICP 精修。
+   * 返回 { xf, rms(按 dst 对角线归一), iters, angleDeg } 或 { ok:false, why }。 */
+  function uvAiAlignTris(srcTris, dstTris, dstBb) {
+    var ps = uvAiMassProps(srcTris), pd = uvAiMassProps(dstTris);
+    if (!ps || !pd) return { ok: false, why: '两边有一边没有有效面，算不出质心' };
+    var Fs = uvAiFrameOf(ps), Fd = uvAiFrameOf(pd);
+    var diag = dstBb.s || 1;
+    var G = uvAiGridOf(dstTris, dstBb.diag || diag);
+
+    /* 采样：从 src 的三角形顶点里按步长取，上限 3000 —— 对齐阶段不需要全量 */
+    var pts = [], step = Math.max(1, Math.floor(srcTris.length * 3 / 3000));
+    for (var i = 0; i < srcTris.length; i++) {
+      for (var j = 0; j < 3; j++) {
+        if (((i * 3 + j) % step) !== 0) continue;
+        pts.push(srcTris[i].p[j]);
+      }
+    }
+    if (!pts.length) return { ok: false, why: '取不到用于对齐的采样点' };
+
+    /* 尺度与平移的初值：尺度取回转半径之比（与细分无关），平移让质心重合 */
+    var s0 = Math.sqrt(Math.max(1e-18, pd.r2) / Math.max(1e-18, ps.r2));
+
+    var best = null;
+    for (var ci = 0; ci < UV_AI_FRAME_PERMS.length; ci++) {
+      var P = UV_AI_FRAME_PERMS[ci];
+      /* R = Fd · P · Fsᵀ */
+      var R = uvAiMatMul3(uvAiMatMul3(Fd.E, P), uvAiMatT3(Fs.E));
+      var xf = { s: s0, R: R, cs: ps.c, cd: pd.c };
+      var moved = new Array(pts.length);
+      for (var k = 0; k < pts.length; k++) moved[k] = uvAiApplyXf(xf, pts[k]);
+      var ev = uvAiRms(moved, G);
+      if (!best || ev.rms < best.rms) best = { xf: xf, rms: ev.rms };
+    }
+    if (!best) return { ok: false, why: '主轴候选全部失败' };
+
+    /* ICP 精修：每轮用「src 原始点 → dst 上最近点」重解一次相似变换。
+     * 近对称形状上主轴会退化（两个特征值接近时轴会突然换向），这一步能把误差拉回来。 */
+    var xf2 = best.xf, iters = 0, prev = best.rms;
+    for (var it = 0; it < 12; it++) {
+      iters = it + 1;
+      var srcP = [], dstP = [];
+      for (var k2 = 0; k2 < pts.length; k2++) {
+        var q = uvAiApplyXf(xf2, pts[k2]);
+        var hit = uvAiClosestOnGrid(G, q, 3);
+        if (!hit) continue;
+        srcP.push(pts[k2]); dstP.push(hit.q);
+      }
+      if (srcP.length < 8) break;
+      var sol = uvAiSolveSimilarity(srcP, dstP);
+      if (!sol) break;
+      xf2 = { s: sol.s, R: sol.R, cs: sol.cs, cd: sol.cd };
+      var moved2 = new Array(pts.length);
+      for (var k3 = 0; k3 < pts.length; k3++) moved2[k3] = uvAiApplyXf(xf2, pts[k3]);
+      var ev2 = uvAiRms(moved2, G);
+      if (!isFinite(ev2.rms)) break;
+      if (prev - ev2.rms < 1e-4 * diag) { prev = ev2.rms; break; }
+      prev = ev2.rms;
+    }
+
+    var tr = xf2.R[0] + xf2.R[4] + xf2.R[8];
+    var ang = Math.acos(Math.max(-1, Math.min(1, (tr - 1) / 2))) * 180 / Math.PI;
+    return {
+      ok: true,
+      xf: xf2,
+      rms: prev / diag,
+      rmsAbs: prev,
+      iters: iters,
+      angleDeg: +ang.toFixed(1),
+      scale: +xf2.s.toFixed(4)
+    };
+  }
+
   function uvAiMapBySurface(pack, mesh) {
     var got = uvAiTrisFromGeo(pack.geo, pack.matrix);
     if (got.err) return { ok: false, why: got.err };
     var T = got.tris;
     if (!T.length) return { ok: false, why: '返回的模型没有三角面' };
-    /* 两边各自按包围盒归一化再比 —— 这一步不能省：
-     * Tripo 返回的顶点在**世界空间**（节点矩阵已烘进去），原网格顶点在**局部空间**，
-     * 节点有位移 / 缩放时两者差着一个变换，直接比距离会一个面都搜不到（实测结果全 0）。
-     * 归一化只服务于「找最近」，写回用的是 Tripo 的原始 UV。 */
-    var bb = uvAiBboxOf(T);
-    var Tn = uvAiNorm(T, bb);
-    var meshBb = uvAiBboxOf(uvAiTrisFromMesh(mesh));
-    var invS = 1 / (meshBb.s || 1);
-    var cell = Math.max(1e-6, 1 / 48);
-    var grid = Object.create(null);
-    for (var i = 0; i < Tn.length; i++) {
-      var c0 = uvAiCentroid(Tn[i]);
-      var k0 = Math.floor(c0[0] / cell) + ',' + Math.floor(c0[1] / cell) + ',' + Math.floor(c0[2] / cell);
-      (grid[k0] || (grid[k0] = [])).push(i);
+    var meshTris = uvAiTrisFromMesh(mesh);
+    if (!meshTris.length) return { ok: false, why: '当前网格没有面' };
+    var meshBb = uvAiBboxOf(meshTris);
+    if (!(meshBb.s > 1e-9)) return { ok: false, why: '当前网格尺寸为 0' };
+
+    /* 先把 Tripo 网格**重定位**到原模型的坐标系（相似变换：缩放 + 旋转 + 平移），
+     * 再做最近三角 + 重心插值。对齐不准的话转移结果一定是错的，所以残差超标就不写。 */
+    var al = uvAiAlignTris(T, meshTris, meshBb);
+    if (!al || !al.ok) return { ok: false, why: (al && al.why) || '重定位失败' };
+    if (al.rms > 0.03) {
+      return {
+        ok: false,
+        why: '重定位后残差 ' + (al.rms * 100).toFixed(1) + '% 对角线（缩放 ' + al.scale +
+          '，转 ' + al.angleDeg + '°），形状差太多',
+        align: al
+      };
     }
+    var Ta = uvAiXfTris(T, al.xf);
+
+    var G = uvAiGridOf(Ta, meshBb.diag || meshBb.s);
     var off = mesh.faceOffsets, fi = mesh.faceIndices, P = mesh.positions;
     var nF = Math.max(0, (off.length - 1) | 0);
-    if (!nF) return { ok: false, why: '当前网格没有面' };
     var out = new Float32Array(mesh.uvs ? mesh.uvs.length : 0);
     var worst = 0, miss = 0;
     for (var f = 0; f < nF; f++) {
@@ -2500,47 +2859,17 @@
       var cs = [], ps = [], cx = 0, cy = 0, cz = 0, k;
       for (k = a0; k < b0; k++) {
         var vi = fi[k];
-        var p = [
-          (P[vi * 3] - meshBb.c[0]) * invS,
-          (P[vi * 3 + 1] - meshBb.c[1]) * invS,
-          (P[vi * 3 + 2] - meshBb.c[2]) * invS
-        ];
+        var p = [P[vi * 3], P[vi * 3 + 1], P[vi * 3 + 2]];
         cs.push(k); ps.push(p);
         cx += p[0]; cy += p[1]; cz += p[2];
       }
       cx /= ps.length; cy /= ps.length; cz /= ps.length;
-      var bx = Math.floor(cx / cell), by = Math.floor(cy / cell), bz = Math.floor(cz / cell);
-      var cand = [], ring;
-      for (ring = 1; ring <= 4 && !cand.length; ring++) {
-        for (var dx = -ring; dx <= ring; dx++) {
-          for (var dy = -ring; dy <= ring; dy++) {
-            for (var dz = -ring; dz <= ring; dz++) {
-              var b2 = grid[(bx + dx) + ',' + (by + dy) + ',' + (bz + dz)];
-              if (b2) for (var bi2 = 0; bi2 < b2.length; bi2++) cand.push(b2[bi2]);
-            }
-          }
-        }
-      }
-      if (!cand.length) { miss++; continue; }
-      /* 候选太多时先按质心距离留最近的一批：一个面查几千片三角没有意义 */
-      if (cand.length > 320) {
-        cand.sort(function (x1, x2) {
-          var q1 = uvAiCentroid(Tn[x1]), q2 = uvAiCentroid(Tn[x2]);
-          var e1 = Math.pow(q1[0] - cx, 2) + Math.pow(q1[1] - cy, 2) + Math.pow(q1[2] - cz, 2);
-          var e2 = Math.pow(q2[0] - cx, 2) + Math.pow(q2[1] - cy, 2) + Math.pow(q2[2] - cz, 2);
-          return e1 - e2;
-        });
-        cand.length = 320;
-      }
-      var bestT = -1, bestCost = Infinity;
-      for (var ci2 = 0; ci2 < cand.length; ci2++) {
-        var tr = Tn[cand[ci2]], cost = 0;
-        for (var j0 = 0; j0 < ps.length; j0++) cost += uvAiClosestTri(ps[j0], tr.p[0], tr.p[1], tr.p[2]).d2;
-        if (cost < bestCost) { bestCost = cost; bestT = cand[ci2]; }
-      }
-      if (bestT < 0) { miss++; continue; }
-      var tb = Tn[bestT];
-      var w0 = Math.sqrt(bestCost / Math.max(1, ps.length));
+      /* 以面质心找候选三角：一个面只落在一片上，接缝不会被撕开 */
+      var hit = uvAiClosestOnGrid(G, [cx, cy, cz], 4);
+      if (!hit || hit.ti == null) { miss++; continue; }
+      var tb = Ta[hit.ti];
+      if (!tb) { miss++; continue; }
+      var w0 = Math.sqrt(hit.d2);
       if (w0 > worst) worst = w0;
       for (var j1 = 0; j1 < ps.length; j1++) {
         var rr = uvAiClosestTri(ps[j1], tb.p[0], tb.p[1], tb.p[2]);
@@ -2549,8 +2878,14 @@
         out[cs[j1] * 2 + 1] = l0 * tb.uv[0][1] + l1 * tb.uv[1][1] + l2 * tb.uv[2][1];
       }
     }
-    return { ok: true, uvs: out, mode: 'surface', tris: nF, miss: miss, worst: +worst.toFixed(4) };
+    return {
+      ok: true, uvs: out, mode: 'surface', tris: nF, miss: miss,
+      worst: +(worst / (meshBb.diag || 1)).toFixed(4),
+      align: al
+    };
   }
+
+
 
   function uvAiMapUvs(pack, mesh) {
     if (!pack || !pack.geo) return { ok: false, why: '没有取到返回的网格' };
@@ -2803,12 +3138,16 @@
          * 前者每个角拿到原角 UV，后者是插值出来的（接缝附近可能有个别面偏移）。
          * 四边面账也报出来 —— 用户看到「6817 面 / 12424 三角 / Tripo 7139」时
          * 需要知道那是三角化口径差，不是我们数错了。 */
-        var dg0 = res.diag || {};
+        var dg0 = res.diag || {}, al0 = res.align || {};
         var modeTxt = res.mode === 'surface'
-          ? ('按最近曲面转移（Tripo 重新网格化：原 ' + (dg0.meshFaces || '?') + ' 面 = ' +
-             (dg0.quads || 0) + ' 四边面 + ' + (dg0.trisOnly || 0) + ' 三角 → 我们三角化 ' +
-             (dg0.meshTris || '?') + ' 个，Tripo 返回 ' + (dg0.tripoTris || '?') + ' 个）')
-          : ('逐三角精确对位（' + res.tris + ' 个三角）');
+          ? ('重定位 + 曲面转移：缩放 ×' + (al0.scale || '?') + '、转 ' + (al0.angleDeg || 0) +
+             '°、残差 ' + ((al0.rms || 0) * 100).toFixed(2) + '% 对角线（原 ' +
+             (dg0.meshFaces || '?') + ' 面 = ' + (dg0.quads || 0) + ' 四边面 + ' +
+             (dg0.trisOnly || 0) + ' 三角 → 三角化 ' + (dg0.meshTris || '?') + '，Tripo 返回 ' +
+             (dg0.tripoTris || '?') + '）')
+          : ('逐三角精确对位（' + res.tris + ' 个三角；原 ' + (dg0.meshFaces || '?') + ' 面 = ' +
+             (dg0.quads || 0) + ' 四边面 + ' + (dg0.trisOnly || 0) + ' 三角，Tripo 返回 ' +
+             (dg0.tripoTris || '?') + '）');
         uvAiSetMsg('已写回当前对象：' + modeTxt + ' · ' + secs +
           (savedId ? '，结果也存进模型库' : '（未入库：资产库不可写）'));
         setStatus('AI 生成 UV 完成：「' + baseName + '」已换成 Tripo 展开的 UV（' +
@@ -17614,6 +17953,12 @@
         extrudeGizmo: EXGZ.gizmo,
         uv: st.uv,
         mesh: st.mesh, doc: st.doc,
+        /* 对齐算法的直测入口：探针要用「已知旋转角 / 已知缩放」的合成数据验它，
+         * 而文档里的对象往往是对称体（立方体 / 球），对称体上任何对齐都是「等价的」，
+         * 拿它当被测对象测不出旋转对不对。 */
+        uvAiAlignForTest: function (src, dst) {
+          return uvAiAlignTris(src, dst, uvAiBboxOf(dst));
+        },
         /* 视口捏脸控制器：探针要按真实射线命中 / 读锚点屏幕坐标，
          * 而不是靠截图里「好像有个杆」判断 */
         ctrlLayer: st.ctrlLayer,
