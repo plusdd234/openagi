@@ -141,6 +141,7 @@ plugins/
   relay/                CORS 中转
   runtime/              本地引擎桥（8794）
   tripo/                Tripo 网页自动化桥
+  mcp/                  建模 / 捏脸 MCP 服务（让 AI 助手直接操作建模 App，见 plugins/mcp/README.md）
 server/
   gateway.js            账号网关
   chat.js               交流社区
