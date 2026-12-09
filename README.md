@@ -189,6 +189,7 @@ node tools/engine-autostart.js   # 引擎自动启动（纯 node）
 node tools/engine-keepalive.js   # 驻留保活器（纯 node）
 node tools/runtime-bridge.js     # 本地引擎桥
 node tools/tts-store.js          # 本地语音商店（Piper 清单 / Kokoro 共享模型 / 路径安全 / 删除，不联网）
+node tools/probe-md-headslots.js # 头模与其它对象共存：皮肤 / 眼睛两组各归各槽，导出不夹带运行时材质
 ```
 
 浏览器侧测试用 `playwright-core` 驱动 Edge（`channel:'msedge'`），

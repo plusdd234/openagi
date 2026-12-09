@@ -281,11 +281,22 @@
     var names = slotNamesOf(doc);
     var colors = slotArray(doc, 'slotColors');
     var maps = slotArray(doc, 'slotMaps');
-    used.forEach(function (old) {
-      if (!owners[old] || !owners[old].length) { map[old] = old; return; }
-      var idx = appendSlot(doc, { name: names[old], color: colors[old], map: maps[old] });
+    /* 升序处理，并保证本网格的各个槽互不相撞、相对顺序不变。
+     * 组件网格（头模）自带 0、1 两组，而新文档只有 1 个槽且被立方体占着：给撞车的 0 号
+     * 新分配的下标正好是 1，会和它自己那个还没落进文档的 1 号并成同一个槽 —— 皮肤与眼睛层
+     * 合成一组，整颗头按透明层渲染，藏在皮肤下面的特效片（螺旋眼 / 黑线 / 舌头）全部透出来。
+     * 所以前面的槽一旦被迁到 ≥ 自己的位置，后面的槽也跟着迁到更后面。
+     * existed：迁移开始前文档里真实存在的槽数。names 是活引用，appendSlot 之后再按下标
+     * 读会读到刚追加的那一格（别的槽的副本），不存在的槽只能给默认值。 */
+    var existed = names.length;
+    var last = -1;
+    used.slice().sort(function (a, b) { return a - b; }).forEach(function (old) {
+      var taken = !!(owners[old] && owners[old].length);
+      if (!taken && old > last) { map[old] = old; last = old; return; }
+      var idx = appendSlot(doc, old < existed ? { name: names[old], color: colors[old], map: maps[old] } : {});
       map[old] = idx;
-      copySlotMix(doc, old, idx);
+      last = idx;
+      if (old < existed) copySlotMix(doc, old, idx);
     });
     if (mesh && Array.isArray(mesh.faceSlots)) {
       var changed = false;

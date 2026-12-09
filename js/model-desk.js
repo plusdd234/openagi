@@ -8196,6 +8196,13 @@
     return list;
   }
 
+  /* 运行时专用的 userData：读写照常，但不参与序列化（导出 / clone 都跳过）。 */
+  function setRuntimeUserData(obj, key, value) {
+    if (!obj) return;
+    if (!obj.userData) obj.userData = {};
+    Object.defineProperty(obj.userData, key, { value: value, enumerable: false, writable: true, configurable: true });
+  }
+
   /* 组件自报的材质组语义（可选口）。组件不认识 three，只交纯数据：
    * { transparent, opacity, alphaTest, depthWrite, doubleSide }[]。 */
   function componentGroupMats(node) {
@@ -8213,14 +8220,27 @@
    *   清单里它是 `transparent + depthWrite:false`。若按不透明渲染，皮肤先写深度、
    *   眼睛整片被剔掉 —— 转眼球骨骼时屏幕上的眼睛纹丝不动，看起来就是「没看向相机」。
    *   流明建材质时就是照清单设的这几个开关（apps/lumen3d/app.js:948）。 */
-  function fitGroupMaterials(mats, defs) {
+  /* slots：这份网格自己用到的材质槽（升序）。第 k 组对应 slots[k] 号材质 ——
+   * 不能假定就是第 k 号：场景里已有别的对象时，组件网格会被分到独占槽（isolate），
+   * 它的两组落在 1、2 而不是 0、1。按 0、1 套开关会把皮肤设成透明、把别人的材质改掉。
+   * 不传 slots 时退回旧口径（组号 = 材质号）。 */
+  function groupSlotOf(slots, k) {
+    return (slots && slots[k] != null) ? slots[k] : k;
+  }
+  function meshGroupSlots(mesh) {
+    if (!mesh || !SeedModel.Scene.usedSlotsOfMesh) return null;
+    var used = SeedModel.Scene.usedSlotsOfMesh(mesh) || [];
+    return used.slice().sort(function (a, b) { return a - b; });
+  }
+  function fitGroupMaterials(mats, defs, slots) {
     if (!defs || !defs.length) return mats;
-    var need = defs.length;
+    var need = 0;
+    for (var q = 0; q < defs.length; q++) need = Math.max(need, groupSlotOf(slots, q) + 1);
     var list = (mats || []).slice();
     if (!list.length) list.push(new THREE.MeshStandardMaterial({ color: 0xc9ccd4 }));
     while (list.length < need) list.push(list[list.length - 1].clone());
-    for (var k = 0; k < defs.length && k < list.length; k++) {
-      var d = defs[k], m = list[k];
+    for (var k = 0; k < defs.length; k++) {
+      var d = defs[k], m = list[groupSlotOf(slots, k)];
       if (!d || !m) continue;
       if (d.transparent) {
         m.transparent = true;
@@ -8321,7 +8341,7 @@
    * 关键：建模 App 的网格顶点是「资产 − center」，而 GLSL 里的绝对 z 阈值是资产系的数 ——
    * 注入时用 l3Org 把顶点抬回资产系变形、算完减回来，GLSL 一个字不动。
    * uniform 引用存在 mat.userData.mdShapeU：材质重编译时复用同一引用（与 gaze 同一套理由）。 */
-  function applyShapeShader(node, mats, groups, existingU, forOverlay) {
+  function applyShapeShader(node, mats, groups, existingU, forOverlay, slots) {
     if (!node || !node.comp || !node.comp.id || !mats || !mats.length) return null;
     var def = componentDefById(node.comp.id);
     if (!def || typeof def.shapeGlsl !== 'function') return null;
@@ -8372,7 +8392,8 @@
         /* FaceEyes 材质用另一档更大的眼椭圆（照抄流明的 l3EyePart 口径）。
          * 材质对象自己的 name 来自文档插槽（「默认材质」），不是组的名字 ——
          * 组名从 groupMats 的配置里按**同一下标**取。 */
-        var part = { value: /faceeyes/i.test((groups && groups[i] && groups[i].name) || '') ? 1 : 0 };
+        var gk = slots ? slots.indexOf(i) : i;
+        var part = { value: /faceeyes/i.test((groups && groups[gk] && groups[gk].name) || '') ? 1 : 0 };
         var prev = m.onBeforeCompile;
         m.onBeforeCompile = function (shader, renderer) {
           if (typeof prev === 'function') { try { prev.call(this, shader, renderer); } catch (e) {} }
@@ -9132,14 +9153,15 @@
     var skin = rigRig ? null : makeSkinFor(node, geo);
     if (rigRig) applyRigSkin(geo, rig.skin);
     var compGroups = componentGroupMats(node);
-    var mats = fitGroupMaterials(makeMaterials(mesh, node), compGroups);
+    var compSlots = compGroups ? meshGroupSlots(mesh) : null;
+    var mats = fitGroupMaterials(makeMaterials(mesh, node), compGroups, compSlots);
     /* 眼片位移：只有声明了 eyeSheet() 的组件才挂（头模）。
      * 两组材质都挂 —— 皮肤上那块贴片是主体；被遮住的眼球几何一起挪，
      * 免得它在偏移后的皮肤下面顶出来（这是「转视角穿模」的一种来源）。 */
     var sheet = componentEyeSheet(node);
     applyGazeShader(mats, sheet);
     /* 捏脸：脸型变形器挂在同一批材质上（链在 gaze 的 onBeforeCompile 之后） */
-    var shapeU = applyShapeShader(node, mats, compGroups);
+    var shapeU = applyShapeShader(node, mats, compGroups, null, false, compSlots);
     var child = (skin || rigRig) ? new THREE.SkinnedMesh(geo, mats) : new THREE.Mesh(geo, mats);
     if (rigRig) {
       /* 几何在骨架根空间、bindMatrix = 单位阵：attached 模式每帧把
@@ -9184,8 +9206,12 @@
     child.userData.mdPart = 'solid';
     /* applyLook 要靠这份索引找到「写哪几个 uniform」：材质可能被重建，
      * 所以每次从当前材质上现取，不在闭包里存旧引用。 */
-    if (sheet) child.userData.mdGaze = { sheet: sheet, mats: mats };
-    if (shapeU) child.userData.mdShape = { mats: mats, uni: shapeU };
+    /* ⚠ 这两项是运行时引用（材质对象 + uniform），必须挂成**不可枚举**属性：
+     * GLTFExporter 会把 mesh.userData 整个 JSON.stringify 进 GLB 的 node.extras，
+     * 可枚举的话每个材质都会被 toJSON 一遍、连贴图一起内嵌 —— 一颗头模的导出文件里
+     * 平白多出 4–6 份脸部贴图（3–4 MB，约占文件三分之一）。读取方式不变（obj.userData.mdGaze）。 */
+    if (sheet) setRuntimeUserData(child, 'mdGaze', { sheet: sheet, mats: mats });
+    if (shapeU) setRuntimeUserData(child, 'mdShape', { mats: mats, uni: shapeU });
     var pivot = new THREE.Group();
     pivot.name = node.name + '_pivot';
     pivot.userData.mdNode = node.id;
@@ -9475,7 +9501,8 @@
     var gaze = o.userData && o.userData.mdGaze;
     var shape = o.userData && o.userData.mdShape;
     applyGazeShader(mats, (gaze && gaze.sheet) || componentEyeSheet(node));
-    applyShapeShader(node, mats, componentGroupMats(node), shape && shape.uni, false);
+    applyShapeShader(node, mats, componentGroupMats(node), shape && shape.uni, false,
+      meshGroupSlots(SeedModel.Scene.getMesh(st.doc, node)));
   }
 
   /* 实体在「受光 / 平涂 / 法线」之间切换：原材质记在 mdLitMats，
